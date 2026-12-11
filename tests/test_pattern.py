@@ -176,6 +176,31 @@ def test_generator_page_stage_navigation(window):
     assert clip.trim_s == pytest.approx(page.stages[2][0])
 
 
+def test_stage_length_sliders(window):
+    clip = _add(window, "milkmaster", length=60.0, seed=5)
+    insp, page = window.inspector, window.pattern.generator_page
+    assert not insp.stage_edit.isHidden() and not insp.stage_edit.isChecked()
+    assert not page.strip.isVisible() and not page._handles
+    natural = [a for a, _b in page.stages]
+    insp.stage_edit.setChecked(True)                         # write the stages down
+    lengths = clip.source.params["stage_lengths"]
+    assert lengths and page.strip.isVisible() and page._handles
+    assert [a for a, _b in page.stages][:len(lengths)] == pytest.approx(natural[:len(lengths)],
+                                                                      abs=1.0 / FS)
+    index, line = page._handles[0]
+    old_next = page.stages[index + 1][0]
+    target = page.stages[index][0] + 3.0                     # stage before the border: +3 s
+    line.setValue(target)
+    page._handle_dragged(index, line)
+    page._handle_released(index, line)
+    assert page.stages[index][0] == pytest.approx(target, abs=1.0 / FS)
+    assert page.stages[index + 1][0] == pytest.approx(old_next, abs=1.0 / FS)   # no ripple
+    window.doc.undo.undo()
+    assert page.stages[index][0] == pytest.approx(natural[index], abs=1.0 / FS)
+    insp.stage_edit.setChecked(False)
+    assert "stage_lengths" not in clip.source.params and not page.strip.isVisible()
+
+
 def test_freeze_activity_as_manual(window):
     clip = _add(window, "licks", length=20.0, seed=2)
     page = window.pattern.generator_page

@@ -19,7 +19,7 @@ from ..io.hwl import read_hwl, write_hwl
 from ..io.parthwl import clip_to_part, load_parthwl, part_to_clip, save_parthwl
 from ..io.project_file import EXTENSION
 from . import commands as cmd
-from . import metrics, theme
+from . import gl, metrics, theme
 from .document import ProjectDocument
 from .pattern.editor import PatternEditor
 from .playback import PlaybackController
@@ -34,6 +34,8 @@ from .widgets.inspector import ClipInspector
 from .widgets.master_preview import MasterPreview
 
 PROJECT_FILTER = f"StimStudio project (*{EXTENSION})"
+OPEN_FILTER = (f"StimStudio project or package (*{EXTENSION} *.stimzip);;"
+               f"StimStudio project (*{EXTENSION});;StimStudio package (*.stimzip)")
 
 
 class MainWindow(QMainWindow):
@@ -91,8 +93,17 @@ class MainWindow(QMainWindow):
                                       Qt.DockWidgetArea.RightDockWidgetArea, "safetyDock")
 
         self._build_actions()
+        from .power_keys import PowerKeys
+        self.power_keys = PowerKeys(self, self.device_panel)
+        from .session_log import SessionLogger
+        self.session_logger = SessionLogger(self)
+        from .watchdog import Watchdog
+        self.watchdog = Watchdog(self.playback, parent=self)
+        self.watchdog.tripped.connect(self._on_watchdog)
         self._build_toolbar()
         self._build_menus()
+        from .shortcuts import apply_saved
+        apply_saved(self)                 # keys chosen in Help → Customize shortcuts
         self.render_label = QLabel()
         self.statusBar().addPermanentWidget(self.render_label)
 
@@ -108,6 +119,8 @@ class MainWindow(QMainWindow):
             lambda path, t, tid: self.import_audio(path, start_s=t, track_id=tid or None))
         self.editor.beatsDropped.connect(lambda paths, t: self.import_beats(paths, start_s=t))
         self.editor.peakMarksRequested.connect(lambda cid: self.marks_from_peaks(cid))
+        self.editor.variationsRequested.connect(lambda cid: self.show_variations(cid))
+        self.editor.convertTrackRequested.connect(lambda tid: self.convert_track(tid))
         self.pattern.focusChanged.connect(self.inspector.set_selection)
         self.pattern.focusChanged.connect(self.effects.set_clip_selection)
         self.effects.track.automationAdded.connect(self._show_track_lanes)
@@ -117,6 +130,8 @@ class MainWindow(QMainWindow):
         self.editor.videoAnalysisRequested.connect(self.analyse_video)
         self.inspector.videoRequested.connect(lambda: self.open_video())
         self.a_panic.triggered.connect(lambda: self.video.set_fullscreen(False))
+        self.a_panic.triggered.connect(self.power_keys.stop)
+        self.a_stop.triggered.connect(self.power_keys.stop)
         shuttle = self.video.shuttle
         shuttle.play_fn = self._resume_after_shuttle
         shuttle.positionChanged.connect(self._on_shuttle_position)
@@ -126,6 +141,9 @@ class MainWindow(QMainWindow):
         self.browser.presets.presetActivated.connect(self._add_preset_at_cursor)
         self.editor.selectionChanged.connect(self._update_actions)
         self.editor.visibleRangeChanged.connect(self.preview.set_view_range)
+        self.editor.visibleRangeChanged.connect(self.effects.master.set_view_range)
+        for chain in (self.effects.clip, self.effects.master):
+            chain.snap = self.editor.snap_time
         self.editor.statusMessage.connect(lambda m: self.statusBar().showMessage(m, 3000))
         self.browser.generators.generatorActivated.connect(self._add_generator_at_cursor)
         self.doc.renderStarted.connect(lambda: self.render_label.setText("rendering…"))
@@ -214,6 +232,12 @@ class MainWindow(QMainWindow):
         self.a_open = A("&Open…", self.file_open, QKeySequence.StandardKey.Open)
         self.a_save = A("&Save", self.file_save, QKeySequence.StandardKey.Save)
         self.a_save_as = A("Save &As…", self.file_save_as, "Ctrl+Shift+S")
+        self.a_pack = A("&Pack project (.stimzip)…", lambda: self.pack_project(), None,
+                        "The project and all its media files in one archive to move or share")
+        self.a_community = A("&Community projects…", lambda: self.show_community(), None,
+                             "Ready-made projects other users shared for the open video")
+        self.a_publish = A("Publish to c&ommunity…", lambda: self.publish_to_community(), None,
+                           "Share this project (without the video) in the community list")
         self.a_media = A("Project &media…", lambda: self.show_media_dialog(), None,
                          "Files used by the project: find missing ones, collect them "
                          "next to the project")
@@ -223,6 +247,9 @@ class MainWindow(QMainWindow):
                                 "Convert audio to stim lanes or add it as a modulator")
         self.a_export_hwl = A("&Export .hwl…", self.export_hwl, "Ctrl+E")
         self.a_export_part = A("Export clip as .parthwl…", self.export_parthwl)
+        self.a_report = A("Project &report (PDF)…", lambda: self.export_report(), None,
+                          "A PDF with the project's tracks, content, output levels over time "
+                          "and the safety check")
         self.a_save_preset = A("Save clip as &preset…", lambda: self.save_clip_preset(),
                                "Ctrl+Shift+P")
         self.a_quit = A("&Quit", self.close, QKeySequence.StandardKey.Quit)
@@ -242,6 +269,11 @@ class MainWindow(QMainWindow):
         self.a_glue = A("&Glue clips", ed.glue_selected, "Ctrl+J",
                         "Render the selected clips of a track into one clip")
         self.a_mute_clip = A("&Mute / unmute clip", ed.toggle_mute_selected, "M")
+        self.a_group = A("&Group clips", ed.group_selected, "Ctrl+G",
+                         "Selected clips select and move together")
+        self.a_ungroup = A("U&ngroup clips", ed.ungroup_selected, "Ctrl+Shift+G")
+        self.a_variations = A("&Variations of clip…", lambda: self.show_variations(), "Ctrl+Shift+V",
+                              "Several variations of the selected clip to pick from")
         self.a_select_all = A("Select &all", ed.select_all, QKeySequence.StandardKey.SelectAll)
 
         self.a_add_track = A("&Add track", self.add_track, "Ctrl+T")
@@ -250,6 +282,10 @@ class MainWindow(QMainWindow):
         self.a_tri_cal = A("Triphase &calibration…", self.show_triphase_calibration)
         self.a_dup_track = A("D&uplicate track", self.duplicate_track)
         self.a_del_track = A("&Delete track", self.delete_track)
+        self.a_convert_track = A("Con&vert track (standard ↔ triphase)…",
+                                 lambda: self.convert_track(), None,
+                                 "A converted copy of the current track; the original is "
+                                 "muted")
 
         pb = self.playback
         self.a_play = A("&Play", self.toggle_play, "Space", "Play from the cursor / stop")
@@ -284,6 +320,9 @@ class MainWindow(QMainWindow):
                           "Export .hwl or audio: whole project, loop region or selection; "
                           "mix or per-track stems")
         self.a_import_funscript = A("Import &funscript…", lambda: self.import_funscript())
+        self.a_import_stimvid = A("Import &StimVid analysis…", lambda: self.import_stimvid(),
+                                  None, "Action segments from a StimVid .stimvid.json → "
+                                  "generator clips")
         self.a_import_beats = A("Import &beat timestamps (CSV)…", lambda: self.import_beats(),
                                 None, "BeatGen beat timestamps → tracks of beat-marks blocks")
         self.a_open_video = A("Open &video…", lambda: self.open_video(), "Ctrl+Shift+O",
@@ -301,6 +340,12 @@ class MainWindow(QMainWindow):
         self.tool_actions = {t.id: A(t.label, lambda _c=False, tid=t.id: self.show_tool(tid),
                                      None, t.tooltip) for t in TOOLS}
         self.a_shortcuts = A("&Keyboard shortcuts", self.show_shortcuts, "F1")
+        self.a_tour = A("Interactive &tour…", lambda: self.show_tour(), None,
+                        "A short walk through the main parts of the window")
+        self.a_demo = A("Open &demo project", lambda: self.open_demo_project(), None,
+                        "A finished example project (not saved anywhere until you save it)")
+        self.a_customize_keys = A("&Customize shortcuts…", lambda: self.show_shortcut_editor(),
+                                  None, "Give any command another key; reset to the defaults")
         self.a_support = A("&Support development…", self.show_support)
         self.a_about = A("&About StimStudio", self.show_about)
 
@@ -323,6 +368,15 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.time_label)
         for a in (self.a_play, self.a_stop, self.a_loop, self.a_follow):
             tb.addAction(a)
+        # hold to pause with the mouse: pressed = paused, released = back
+        self.hold_button = hold = QToolButton()
+        hold.setText("Hold")
+        hold.setObjectName("holdButton")
+        hold.setToolTip("Hold to pause: while pressed (or while H is held) the output fades "
+                        "to 0; on release it comes back smoothly")
+        hold.pressed.connect(lambda: self.power_keys.set_hold(True))
+        hold.released.connect(lambda: self.power_keys.set_hold(False))
+        tb.addWidget(hold)
         tb.addSeparator()
         tb.addWidget(QLabel(" BPM "))
         self.bpm = QDoubleSpinBox()
@@ -367,11 +421,12 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&File")
         for a in (self.a_new, self.a_open, "recent", self.a_save, self.a_save_as,
-                  self.a_media, None,
+                  self.a_media, self.a_pack, None, self.a_community, self.a_publish, None,
                   self.a_open_video, self.a_import_audio, self.a_import_funscript,
-                  self.a_import_beats, self.a_import_hwl,
+                  self.a_import_stimvid, self.a_import_beats, self.a_import_hwl,
                   self.a_import_part, None, self.a_export, self.a_export_hwl,
-                  self.a_export_audio, self.a_export_funscript, self.a_export_part, None,
+                  self.a_export_audio, self.a_export_funscript, self.a_export_part,
+                  self.a_report, None,
                   self.a_quit):
             if a == "recent":
                 self.recent_menu = m.addMenu("Open &recent")
@@ -383,6 +438,7 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Edit")
         for a in (self.a_undo, self.a_redo, None, self.a_cut, self.a_copy, self.a_paste,
                   self.a_delete, None, self.a_duplicate, self.a_split, self.a_glue, self.a_mute_clip,
+                  self.a_group, self.a_ungroup, self.a_variations,
                   self.a_save_preset, None, self.a_select_all, None, self.a_clear_markers):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("T&ransport")
@@ -391,15 +447,23 @@ class MainWindow(QMainWindow):
                   self.a_add_marker,
                   self.a_prev_marker, self.a_next_marker, None, self.a_follow):
             m.addSeparator() if a is None else m.addAction(a)
+        m.addSeparator()
+        power = m.addMenu("&Power")
+        for a in self.power_keys.actions.values():
+            power.addAction(a)
+        power.addSeparator()
+        power.addAction("Power &keys…", self.show_power_keys)
         m = mb.addMenu("&Track")
         for a in (self.a_add_track, self.a_add_tri_track, self.a_add_mod_track, None,
-                  self.a_dup_track, self.a_del_track, None, self.a_session, None,
+                  self.a_dup_track, self.a_convert_track, self.a_del_track, None, self.a_session, None,
                   self.a_video_motion,
                   self.a_video_cuts, None, self.a_tri_cal):
             m.addSeparator() if a is None else m.addAction(a)
         m = mb.addMenu("T&ools")
-        for a in (*self.tool_actions.values(), None, self.a_video_motion, self.a_video_cuts):
+        for a in (*self.tool_actions.values(), None, self.a_video_motion, self.a_video_cuts,
+                  None):
             m.addSeparator() if a is None else m.addAction(a)
+        m.addAction("&Plugins…", self.show_plugins)
         m = mb.addMenu("&View")
         for a in (self.a_zoom_in, self.a_zoom_out, self.a_zoom_fit, None, self.a_overview,
                   self.a_video_full):
@@ -409,8 +473,15 @@ class MainWindow(QMainWindow):
             m.addAction(dock.toggleViewAction())
         m.addSeparator()
         self._build_ui_scale_menu(m.addMenu("Interface &size"))
+        self._build_language_menu(m.addMenu("&Language"))
         m = mb.addMenu("&Help")
+        m.setObjectName("helpMenu")
         m.addAction(self.a_shortcuts)
+        m.addAction(self.a_customize_keys)
+        m.addSeparator()
+        m.addAction(self.a_tour)
+        m.addAction(self.a_demo)
+        m.addSeparator()
         m.addAction(self.a_support)
         m.addAction(self.a_about)
 
@@ -437,6 +508,56 @@ class MainWindow(QMainWindow):
                       self)
         now.setEnabled(False)
         menu.addAction(now)
+
+    def _build_language_menu(self, menu):
+        """View → Language: applied at the next start (the texts are set as the
+        windows are built). "System" follows the language of Windows."""
+        from .. import i18n
+        saved = str(self.settings.value(i18n.SETTING_KEY, "") or "")
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        choices = [("", f"System ({i18n.LANGUAGES[i18n.system_language()]})")]
+        choices += list(i18n.LANGUAGES.items())
+        for code, name in choices:
+            a = QAction(name, self)
+            a.setProperty("stimTr", True)          # language names stay as they are
+            a.setCheckable(True)
+            a.setChecked(code == saved)
+            a.triggered.connect(lambda _on=False, c=code: self._set_language(c))
+            group.addAction(a)
+            menu.addAction(a)
+        menu.addSeparator()
+        note = QAction("Changes apply after a restart", self)
+        note.setEnabled(False)
+        menu.addAction(note)
+
+    def _set_language(self, code: str):
+        from .. import i18n
+        self.settings.setValue(i18n.SETTING_KEY, code)
+        lang = code or i18n.system_language()
+        if lang == i18n.current:
+            self.statusBar().showMessage(f"Language: {i18n.LANGUAGES[lang]}.", 5000)
+        else:
+            self.statusBar().showMessage(
+                f"Language: {i18n.LANGUAGES[lang]} — takes effect when StimStudio is "
+                "restarted.", 10000)
+
+    def restart_app(self) -> bool:
+        """Close this window (asking to save) and start StimStudio again: a new
+        language applies. False if the user kept the window open."""
+        import sys
+        from PyQt6.QtCore import QProcess
+        self.playback.stop()
+        if not self.close():
+            return False
+        import os
+        flags = [a for a in sys.argv[1:] if not os.path.isfile(a)]   # options, no project
+        if getattr(sys, "frozen", False):
+            QProcess.startDetached(sys.executable, flags)
+        else:
+            QProcess.startDetached(sys.executable, [str(Path(sys.argv[0]).resolve()), *flags])
+        QApplication.instance().quit()
+        return True
 
     def _set_ui_scale(self, pct: int):
         self.settings.setValue(metrics.UI_SCALE_KEY, int(pct))
@@ -472,6 +593,8 @@ class MainWindow(QMainWindow):
     def _on_playhead(self, t):
         self.editor.set_playhead(t)
         self.preview.set_playhead(t)
+        for chain in (self.effects.clip, self.effects.master):
+            chain.set_playhead(t if t >= 0 else None)
         if t >= 0:
             self.time_label.setText(theme.format_time(t))
             self.pattern.set_time(t)
@@ -508,6 +631,18 @@ class MainWindow(QMainWindow):
             event.accept()
             return True
         return False
+
+    def _on_watchdog(self, stale_s: float):
+        """The watchdog silenced the output: tell the user (non-modal, PANIC stays usable)."""
+        text = (f"The program did not respond for {stale_s:.1f} s while the output was "
+                "playing, so the output was silenced and stopped. Press Play to continue.")
+        self.statusBar().showMessage("Output stopped by the watchdog.", 15000)
+        box = QMessageBox(QMessageBox.Icon.Warning, "Output stopped", text,
+                          QMessageBox.StandardButton.Ok, self)
+        box.setModal(False)
+        box.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        box.show()
+        self._watchdog_box = box
 
     def _on_loop_region_edited(self, region):
         self.playback.set_loop_region(region)
@@ -745,7 +880,8 @@ class MainWindow(QMainWindow):
 
     def _update_title(self):
         name = Path(self.doc.path).name if self.doc.path else "Untitled"
-        self.setWindowTitle(f"{name}{' *' if self.doc.dirty else ''} — StimStudio")
+        note = " (CPU render - may cause stability problems)" if gl.cpu_rendered() else ""
+        self.setWindowTitle(f"{name}{' *' if self.doc.dirty else ''} — StimStudio{note}")
 
     def _single_exportable_clip(self, clip_id: str | None = None):
         """The one selected (or given) clip if it can become a .parthwl, else None."""
@@ -759,14 +895,20 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self, *_):
         has_sel = bool(self.editor.selected_clip_ids())
-        for a in (self.a_cut, self.a_copy, self.a_delete, self.a_duplicate, self.a_mute_clip):
+        for a in (self.a_cut, self.a_copy, self.a_delete, self.a_duplicate, self.a_mute_clip,
+                  self.a_ungroup):
             a.setEnabled(has_sel)
+        self.a_group.setEnabled(len(self.editor.selected_clip_ids()) > 1)
+        self.a_variations.setEnabled(self._variable_clip() is not None)
         single = self._single_exportable_clip() is not None
         self.a_export_part.setEnabled(single)
         self.a_save_preset.setEnabled(single)
         self.a_paste.setEnabled(bool(self.clipboard))
         has_track = self.editor.current_track_id is not None
         self.a_dup_track.setEnabled(has_track)
+        cur = (self.doc.project.track_by_id(self.editor.current_track_id)
+               if has_track else None)
+        self.a_convert_track.setEnabled(cur is not None and cur.type in ("standard", "triphase"))
         self.a_del_track.setEnabled(has_track)
 
     # ── files ───────────────────────────────────────────────────────────────
@@ -797,9 +939,13 @@ class MainWindow(QMainWindow):
             return
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "Open project", self._last_dir(),
-                                                  PROJECT_FILTER)
+                                                  OPEN_FILTER)
         if not path:
             return
+        if path.lower().endswith(".stimzip"):
+            path = self.unpack_package(path)
+            if not path:
+                return
         try:
             self.doc.open(path)
         except Exception as e:  # noqa: BLE001
@@ -837,6 +983,83 @@ class MainWindow(QMainWindow):
         if go:
             self.show_media_dialog()
         return len(missing)
+
+    def unpack_package(self, zip_path: str, dest: str | None = None) -> str | None:
+        """Extract a .stimzip next to itself (a new folder); returns the project path."""
+        from ..core.package import unpack_folder
+        from .audio_import import run_job
+        from .package_job import UnpackJob
+        dest = dest or str(unpack_folder(zip_path))
+        self.playback.stop()
+        try:
+            result = run_job(self, UnpackJob(zip_path, dest), "Unpacking the package",
+                             "Open package")
+        except RuntimeError as e:
+            QMessageBox.critical(self, "Open package", f"Could not unpack {zip_path}:\n{e}")
+            return None
+        if result:
+            self.statusBar().showMessage(f"Unpacked into {dest}", 6000)
+        return result
+
+    def pack_project(self, zip_path: str | None = None) -> dict | None:
+        """File → Pack project: the project and every media file in one .stimzip."""
+        from ..core.package import EXTENSION as ZIP_EXT
+        from .audio_import import run_job
+        from .package_job import PackJob
+        stem = Path(self.doc.path).stem if self.doc.path else "untitled"
+        if not zip_path:
+            folder = Path(self.doc.path).parent if self.doc.path else Path(self._last_dir())
+            zip_path, _ = QFileDialog.getSaveFileName(
+                self, "Pack project", str(folder / f"{stem}{ZIP_EXT}"),
+                f"StimStudio package (*{ZIP_EXT})")
+            if not zip_path:
+                return None
+        if not zip_path.lower().endswith(ZIP_EXT):
+            zip_path += ZIP_EXT
+        self.playback.stop()      # reading big videos takes a while
+        try:
+            result = run_job(self, PackJob(self.doc.project.clone(), zip_path, stem),
+                             "Packing the project", "Pack project")
+        except RuntimeError as e:
+            QMessageBox.critical(self, "Pack project", f"Could not pack:\n{e}")
+            return None
+        if result is None:
+            return None
+        self._remember_dir(zip_path)
+        msg = f"Packed {result['files']} media file(s) → {zip_path}"
+        if result["missing"]:
+            names = "\n".join(Path(p).name for p in result["missing"][:8])
+            QMessageBox.warning(self, "Pack project",
+                                f"{len(result['missing'])} file(s) are missing and were not "
+                                f"packed:\n\n{names}")
+        self.statusBar().showMessage(msg, 6000)
+        return result
+
+    def export_report(self, pdf_path: str | None = None) -> str | None:
+        """File → Project report (PDF)."""
+        from .audio_import import run_job
+        from .package_job import ReportJob
+        stem = Path(self.doc.path).stem if self.doc.path else (self.doc.project.name or "project")
+        if not pdf_path:
+            folder = Path(self.doc.path).parent if self.doc.path else Path(self._last_dir())
+            pdf_path, _ = QFileDialog.getSaveFileName(
+                self, "Project report", str(folder / f"{stem} report.pdf"), "PDF (*.pdf)")
+            if not pdf_path:
+                return None
+        if not pdf_path.lower().endswith(".pdf"):
+            pdf_path += ".pdf"
+        job = ReportJob(self.doc.project.clone(), pdf_path, self.doc.path,
+                        self.safety.rules, self.safety.ignored())
+        try:
+            result = run_job(self, job, "Writing the project report", "Project report")
+        except RuntimeError as e:
+            QMessageBox.critical(self, "Project report", f"Could not write the report:\n{e}")
+            return None
+        if result is None:
+            return None
+        self._remember_dir(result)
+        self.statusBar().showMessage(f"Report written: {result}", 8000)
+        return result
 
     def file_save(self) -> bool:
         if not self.doc.path:
@@ -997,12 +1220,13 @@ class MainWindow(QMainWindow):
         else:
             self.pattern_dock.raise_()
 
-    def open_video(self, path: str | None = None, ask_funscripts=None):
+    def open_video(self, path: str | None = None, ask_funscripts=None, ask_stimvid=None):
         """Put a video on the video track (replacing the current one, keeping its
-        position) and offer to import funscripts found next to it.
+        position) and offer to import funscripts and a StimVid analysis
+        (``<name>.stimvid.json``) found next to it.
 
-        *ask_funscripts(paths) -> bool* replaces the question (tests).
-        Returns the video clip, or None.
+        *ask_funscripts(paths) -> bool* and *ask_stimvid(path) -> bool* replace
+        the questions (tests). Returns the video clip, or None.
         """
         from ..io.video import VIDEO_EXTENSIONS, find_sibling_funscripts
         from .video.media import probe_duration
@@ -1038,6 +1262,21 @@ class MainWindow(QMainWindow):
                     f"({theme.format_time(clip.start_s)})?") == QMessageBox.StandardButton.Yes
             if ok:
                 self.import_funscript(scripts, start_s=clip.start_s)
+        from ..io.stimvid_import import StimVidImportOptions, find_sibling_stimvid
+        stimvid = find_sibling_stimvid(path)
+        if stimvid:
+            if ask_stimvid is not None:
+                ok = ask_stimvid(stimvid)
+            else:
+                ok = QMessageBox.question(
+                    self, "StimVid analysis found",
+                    f"StimVid analysis found next to the video:\n{Path(stimvid).name}\n\n"
+                    f"Import its action clips and cut markers at the video's position "
+                    f"({theme.format_time(clip.start_s)})?") == QMessageBox.StandardButton.Yes
+            if ok:
+                self.import_stimvid(stimvid, options=StimVidImportOptions(offset_s=clip.start_s))
+        from .community_dialog import lookup_on_open
+        lookup_on_open(self, path, duration)     # opt-in; silent unless projects exist
         return clip
 
     def import_audio(self, path: str | None = None, start_s: float | None = None,
@@ -1157,18 +1396,27 @@ class MainWindow(QMainWindow):
                          track_id: str | None = None, mapping=None):
         """Import funscript file(s) as a pulse clip (*mapping* skips the dialog)."""
         from .funscript_import import FunscriptImportDialog, load_axes
-        from ..io.funscript import INTERP_LINEAR, funscript_to_pulses
+        from ..io.funscript import (INTERP_LINEAR, funscript_to_pulses, has_stim_axes,
+                                    is_restim_set, restim_siblings)
         if not paths:
             paths, _ = QFileDialog.getOpenFileNames(self, "Import funscript", self._last_dir(),
                                                     "Funscript (*.funscript);;All files (*)")
             if not paths:
                 return None
+        if len(paths) == 1:            # one file of a restim set brings the others along
+            paths = [str(p) for p in restim_siblings(paths[0])] or list(paths)
         self._remember_dir(paths[0])
         tracks = self.doc.project.tracks
         target = next((t for t in tracks if t.id == (track_id or self.editor.current_track_id)
                        and t.type in ("standard", "triphase")), None)
         if target is None:
             target = self.doc.project.track_by_id(self._target_track())
+        if target.type != "triphase":
+            probe, _errors = load_axes(paths)
+            if is_restim_set(probe) and not has_stim_axes(probe):
+                target = self.add_triphase_track()      # a restim position needs one
+                self.statusBar().showMessage(
+                    "restim position (alpha / beta) → a new triphase track", 5000)
         if mapping is None:
             dlg = FunscriptImportDialog(paths, target.type, self)
             if dlg.exec() != dlg.DialogCode.Accepted:
@@ -1187,6 +1435,69 @@ class MainWindow(QMainWindow):
         self.doc.add_clip(target.id, clip)
         self.editor.select_clips([clip.id])
         return clip
+
+    def stimvid_offset(self, analysis) -> float:
+        """Timeline start of the project's video clip when it shows the analysed
+        video (same file name; without a stored name, the analysis file's stem),
+        else 0."""
+        track = self.doc.project.video_track()
+        if analysis.video:
+            want, key = analysis.video.lower(), (lambda p: p.name.lower())
+        else:
+            want = Path(analysis.path).name.lower().removesuffix(".stimvid.json")
+            key = (lambda p: p.stem.lower())
+        if not want:
+            return 0.0
+        for clip in track.clips if track is not None else []:
+            if key(Path(getattr(clip.source, "path", ""))) == want:
+                return float(clip.start_s)
+        return 0.0
+
+    def import_stimvid(self, path: str | None = None, options=None):
+        """Import a StimVid analysis (``.stimvid.json``): action segments as
+        generator clips on a new track (with a motion envelope), optionally a
+        motion pulse track, cut / segment markers — one undo step.
+        *options* (``io.stimvid_import.StimVidImportOptions``) skips the dialog
+        and the warning box. Returns the new tracks, or None (cancelled / error).
+        """
+        from ..io.stimvid_import import build_import, load_stimvid
+        from .stimvid_import import StimVidImportDialog
+        title = "Import StimVid analysis"
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(
+                self, title, self._last_dir(),
+                "StimVid analysis (*.stimvid.json);;JSON (*.json);;All files (*)")
+            if not path:
+                return None
+        self._remember_dir(path)
+        try:
+            analysis = load_stimvid(path)
+        except (OSError, ValueError) as e:
+            QMessageBox.critical(self, title, f"Could not read {path}:\n{e}")
+            return None
+        interactive = options is None
+        if interactive:
+            dlg = StimVidImportDialog(analysis, self.stimvid_offset(analysis), self)
+            if dlg.exec() != dlg.DialogCode.Accepted:
+                return None
+            options = dlg.options()
+        result = build_import(analysis, options)
+        if result.warnings:
+            if interactive:
+                QMessageBox.warning(self, title, "\n".join(result.warnings))
+            else:
+                self.statusBar().showMessage("StimVid: " + "; ".join(result.warnings), 6000)
+        if not result.tracks and not result.markers:
+            return []
+        added = self.doc.import_tracks(result.tracks, result.markers, title)
+        if added:
+            self.editor.set_current_track(added[0].id)
+        n_clips = sum(len(t.clips) for t in result.tracks)
+        if not (result.warnings and not interactive):
+            self.statusBar().showMessage(
+                f"Imported {Path(path).name}: {n_clips} clip(s) on {len(added)} track(s), "
+                f"{len(result.markers)} marker(s)", 5000)
+        return added
 
     def import_beats(self, paths=None, start_s: float | None = None, options=None):
         """Import beat timestamp CSV file(s) as tracks of beat-marks blocks.
@@ -1247,10 +1558,135 @@ class MainWindow(QMainWindow):
             self.editor.select_clips([new.id])
         return new
 
+    def _variable_clip(self, clip_id: str | None = None):
+        """The clip Variations works on: the given one, or the only selected one."""
+        from ..core.variations import can_vary
+        ids = [clip_id] if clip_id else self.editor.selected_clip_ids()
+        if len(ids) != 1:
+            return None
+        found = self.doc.project.find_clip(ids[0])
+        return found[1] if found and can_vary(found[1]) else None
+
+    def show_variations(self, clip_id: str | None = None):
+        from .variations_dialog import VariationsDialog
+        clip = self._variable_clip(clip_id)
+        if clip is None:
+            self.statusBar().showMessage(
+                "Variations: select one generator or pattern clip "
+                "(Alt+click picks one clip of a group)", 5000)
+            return None
+        dlg = VariationsDialog(self, clip.id)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dlg.show()          # not modal: PANIC stays within reach of the mouse
+        return dlg
+
+    def show_power_keys(self):
+        from .power_keys import PowerKeysDialog
+        dlg = PowerKeysDialog(self.power_keys, self)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        dlg.show()          # not modal: PANIC stays within reach of the mouse
+        return dlg
+
     def show_shortcuts(self):
         from .help import ShortcutsDialog
         dlg = ShortcutsDialog(self)
         dlg.show()
+        return dlg
+
+    def show_tour(self, index: int = 0):
+        """Help → Interactive tour (also on the very first start, see app.run)."""
+        from .tour import Tour
+        tour = getattr(self, "_tour", None)
+        if tour is not None:
+            try:
+                tour.close()
+            except RuntimeError:
+                pass
+        self._tour = Tour(self)
+        self._tour.start(index)
+        return self._tour
+
+    def open_demo_project(self) -> bool:
+        """Help → Open demo project: the built-in example, unsaved."""
+        if not self.maybe_save():
+            return False
+        from ..demo import build_demo_project
+        self.doc.set_project(build_demo_project())
+        self.statusBar().showMessage("Demo project opened. Choose an output and press "
+                                     "Space to play.", 8000)
+        return True
+
+    # ── community projects ──────────────────────────────────────────────────
+    def show_community(self, video_path: str | None = None, duration_s: float = 0.0,
+                       entries=None, info=None):
+        """File → Community projects… (non-modal). Without *entries* it looks
+        them up for the project's video when the lookup is enabled."""
+        from .community_dialog import CommunityDialog, community_enabled, project_video
+        if video_path is None:
+            found = project_video(self.doc.project)
+            video_path, duration_s = found if found else ("", 0.0)
+        dlg = getattr(self, "_community_dialog", None)
+        if dlg is None:
+            dlg = self._community_dialog = CommunityDialog(self, video_path, duration_s,
+                                                           entries, info)
+        else:
+            dlg.set_video(video_path, duration_s, entries, info)
+        dlg.show()
+        dlg.raise_()
+        if entries is None and video_path and community_enabled():
+            dlg.lookup()
+        return dlg
+
+    def open_community_project(self, entry, video_path: str) -> str | None:
+        """Download, verify, unpack next to the video and open a community
+        project; output power goes to 0 and the safety panel opens."""
+        from .audio_import import run_job
+        from .community_dialog import InstallJob, community_repo
+        self.playback.stop()
+        try:
+            path = run_job(self, InstallJob(entry, video_path, community_repo()),
+                           "Downloading the project", "Community projects")
+        except RuntimeError as e:
+            QMessageBox.critical(self, "Community projects", f"Could not open the project:\n{e}")
+            return None
+        if not path:
+            return None
+        self.device_panel.set_power(0, 0)       # someone else's project: start from 0
+        self.file_open(path)                    # asks to save the current one first
+        if not self.doc.path or Path(self.doc.path) != Path(path):
+            return None
+        self.safety_dock.show()
+        self.safety_dock.raise_()
+        self.statusBar().showMessage(
+            f"Opened \"{entry.title}\" by {entry.author or '?'} — power is at 0; "
+            "check the safety panel before you play.", 10000)
+        return path
+
+    def publish_to_community(self, **kwargs):
+        from .community_dialog import publish
+        return publish(self, **kwargs)
+
+    def show_plugins(self):
+        """Tools → Plugins…: user generator plugins (non-modal)."""
+        from .plugins_dialog import PluginsDialog
+        dlg = getattr(self, "_plugins_dialog", None)
+        if dlg is None:
+            dlg = self._plugins_dialog = PluginsDialog(self)
+        else:
+            dlg.fill()
+        dlg.show()
+        dlg.raise_()
+        return dlg
+
+    def show_shortcut_editor(self):
+        from .shortcuts import ShortcutEditor
+        dlg = getattr(self, "_shortcut_editor", None)
+        if dlg is None:
+            dlg = self._shortcut_editor = ShortcutEditor(self)
+        else:
+            dlg.reload()
+        dlg.show()
+        dlg.raise_()
         return dlg
 
     def show_support(self):
@@ -1272,7 +1708,7 @@ class MainWindow(QMainWindow):
             return
         found = self.doc.project.find_clip(clip.id)
         domain = self.doc.track_domain(found[0]) if found else "pulse"
-        rendered = render_source(clip.source, n_pulses(clip.length_s), n_pulses(clip.trim_s),
+        rendered = render_source(clip.source, n_pulses(clip.source_len_s), n_pulses(clip.trim_s),
                                  self.doc.cache, self.doc.project.bpm, domain)
         save_parthwl(path, clip_to_part(clip, rendered))
         self._remember_dir(path)
@@ -1302,6 +1738,40 @@ class MainWindow(QMainWindow):
         if self.editor.current_track_id:
             track = self.doc.duplicate_track(self.editor.current_track_id)
             self.editor.set_current_track(track.id)
+
+    CONVERT_MODES = (("levels", "Same channel levels (A → electrode L, B → R)"),
+                     ("balance", "A/B balance → position left–right"))
+
+    def convert_track(self, track_id: str | None = None, mode: str | None = None):
+        """Track → Convert track: standard ↔ triphase (a copy; the original is muted)."""
+        tid = track_id or self.editor.current_track_id
+        track = self.doc.project.track_by_id(tid) if tid else None
+        if track is None or track.type not in ("standard", "triphase"):
+            self.statusBar().showMessage("Select a standard or triphase track to convert.", 4000)
+            return None
+        to_type = "triphase" if track.type == "standard" else "standard"
+        if to_type == "triphase" and mode is None:
+            labels = [label for _k, label in self.CONVERT_MODES]
+            choice, ok = QInputDialog.getItem(
+                self, "Convert to triphase",
+                "How the two channels become the triphase position:", labels, 0, False)
+            if not ok:
+                return None
+            mode = self.CONVERT_MODES[labels.index(choice)][0]
+        if self.playback.playing:
+            self.playback.stop()           # rendering every clip holds the GUI thread
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            new, scale = self.doc.convert_track(tid, to_type, mode or "levels")
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.editor.set_current_track(new.id)
+        note = (f" The volume was scaled to {scale * 100:.0f} %: both channels near full "
+                "need more than the triphase volume can give." if scale < 1.0 else "")
+        self.statusBar().showMessage(
+            f"Converted to “{new.name}”; the original is muted. Track effects and lanes "
+            f"stay with the original.{note}", 12000)
+        return new
 
     def delete_track(self):
         if self.editor.current_track_id:
@@ -1416,6 +1886,7 @@ class MainWindow(QMainWindow):
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("windowState", self.saveState())
         self.video.shutdown()
+        self.watchdog.shutdown()
         self.playback.shutdown()
         self.autosave.stop()
         self.doc.shutdown()

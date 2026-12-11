@@ -209,6 +209,23 @@ QTreeWidget::item { padding: 3px 2px; }
 QTreeWidget::item:hover { background-color: #2a2d2e; }
 QTreeWidget::item:selected { background-color: #094771; color: #ffffff; }
 
+/* lists and tables with alternating rows: dark stripes, dark column headers
+   (without these Qt uses the light system colours) */
+QTreeView, QTableView, QListView {
+    alternate-background-color: #2a2a2b;
+}
+QTableView { background-color: #252526; gridline-color: #333333; }
+QHeaderView { background-color: #2d2d2d; }
+QHeaderView::section {
+    background-color: #2d2d2d;
+    color: #bbbbbb;
+    border: none;
+    border-right: 1px solid #3c3c3c;
+    border-bottom: 1px solid #3c3c3c;
+    padding: 3px 6px;
+}
+QTableCornerButton::section { background-color: #2d2d2d; border: none; }
+
 QScrollArea { border: none; }
 
 /* track headers */

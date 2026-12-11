@@ -229,8 +229,56 @@ def test_funscript_stems(tmp_path):
     from stimstudio.core.export import FunscriptSettings
     written = export_stems(two_tracks(), tmp_path, "s", "funscript",
                            funscript=FunscriptSettings("separate", 1.0))
-    assert len(written) == 4 * len(stem_tracks(two_tracks()))
+    # every stem: four lanes; the triphase stem also alpha, beta, volume, pulse_frequency
+    assert len(written) == 4 * len(stem_tracks(two_tracks())) + 4
     assert all(p.is_file() and p.name.startswith("s - 0") for p in written)
+    assert sum(p.name.endswith(".alpha.funscript") for p in written) == 1
+
+
+def test_funscript_triphase_restim_axes(tmp_path):
+    from stimstudio.core.export import FunscriptSettings, written_paths
+    p = two_tracks()
+    fs = FunscriptSettings("separate", 0.0)
+    export_mix(p, tmp_path / "x.funscript", funscript=fs)
+    paths = written_paths(tmp_path / "x.funscript", "funscript", fs, p)
+    names = sorted(q.name for q in paths)
+    assert names == sorted(f"x.{a}.funscript" for a in (
+        "amp_a", "amp_b", "freq_a", "freq_b", "alpha", "beta", "volume", "pulse_frequency"))
+    assert all(q.is_file() for q in paths)
+    # the A/B lanes still import back onto the right lanes next to the restim axes
+    axes = [ax for q in paths for ax in load_funscript_axes(q)]
+    assert [axes[m.axis].axis_id for m in auto_mapping(axes)] == ["amp_a", "amp_b",
+                                                                   "freq_a", "freq_b"]
+    # no triphase track → no restim axes; the option off → none either
+    assert len(written_paths(tmp_path / "y.funscript", "funscript", fs, Project())) == 4
+    off = FunscriptSettings("separate", 0.0, triphase=False)
+    assert len(written_paths(tmp_path / "x.funscript", "funscript", off, p)) == 4
+    carrier = FunscriptSettings("single", 0.0, tri_freq_axis="frequency")
+    export_mix(p, tmp_path / "z.funscript", funscript=carrier)
+    doc = json.loads((tmp_path / "z.funscript").read_text(encoding="utf-8"))
+    assert [ax["id"] for ax in doc["axes"]] == ["amp_a", "amp_b", "freq_a", "freq_b",
+                                                 "alpha", "beta", "volume", "frequency"]
+
+
+def test_triphase_lanes_orientation():
+    """restim: alpha towards N (StimStudio: bottom), beta towards L (left)."""
+    from stimstudio.io.funscript_export import triphase_lanes
+    from stimstudio.core.triphase import ELECTRODE_ANGLES_DEG
+    import math
+    rows = []
+    for name in ("N", "L", "R"):
+        a = math.radians(ELECTRODE_ANGLES_DEG[name])
+        rows.append([0.8, (math.cos(a) + 1) / 2, (math.sin(a) + 1) / 2, 0.3])
+    rows.append([1.0, 1.0, 1.0, 0.5])                 # corner: outside the circle
+    lanes = triphase_lanes(np.array(rows))
+    alpha = 2 * lanes["alpha"] - 1
+    beta = 2 * lanes["beta"] - 1
+    assert alpha[0] == pytest.approx(1.0) and beta[0] == pytest.approx(0.0, abs=1e-9)   # N
+    assert beta[1] > 0.8 and alpha[1] == pytest.approx(-0.5)                             # L
+    assert beta[2] < -0.8 and alpha[2] == pytest.approx(-0.5)                            # R
+    assert math.hypot(alpha[3], beta[3]) == pytest.approx(1.0)
+    np.testing.assert_allclose(lanes["volume"], [0.8, 0.8, 0.8, 1.0])
+    np.testing.assert_allclose(lanes["pulse_frequency"], [0.3, 0.3, 0.3, 0.5])
 
 
 def test_describe_audio():

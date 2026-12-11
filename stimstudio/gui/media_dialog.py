@@ -12,6 +12,7 @@ from PyQt6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFileDialog, 
                              QLabel, QLineEdit, QMessageBox, QPushButton, QTreeWidget,
                              QTreeWidgetItem, QVBoxLayout)
 
+from ..i18n import tr
 from ..core import media as md
 from . import metrics, theme
 from .audio_import import run_job
@@ -222,7 +223,7 @@ class ProjectMediaDialog(QDialog):
         for c in range(len(self.COLUMNS) - 1):
             self.tree.resizeColumnToContents(c)
         if not self.files:
-            it = QTreeWidgetItem(["(the project uses no media files)"])
+            it = QTreeWidgetItem([tr("(the project uses no media files)")])
             it.setFlags(Qt.ItemFlag.NoItemFlags)
             self.tree.addTopLevelItem(it)
         self._update_buttons()

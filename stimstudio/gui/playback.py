@@ -9,6 +9,7 @@ queue on a timer. Nothing here blocks on hardware: sinks run their own threads.
 from __future__ import annotations
 
 import queue
+from dataclasses import replace
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
@@ -99,6 +100,17 @@ class PlaybackController(QObject):
     def set_controls(self, **changes) -> None:
         self.source.set_controls(**changes)
 
+    def set_hold(self, on: bool, up_s: float | None = None) -> None:
+        """Hold to pause: the power fades to 0 while *on*, and back in *up_s* after."""
+        c = self.source.controls
+        if up_s is not None:
+            c = replace(c, hold_up_s=max(0.0, float(up_s)))
+        self.source.controls = c.with_hold(on)
+
+    def clear_hold(self) -> None:
+        """No hold and full level at once (Stop / PANIC: the next Play starts clean)."""
+        self.source.set_controls(hold=False, hold_from=1.0)
+
     def connect_output(self) -> None:
         if self.sink is not None and self.sink.status == STATUS_DISCONNECTED:
             self._apply_settings()
@@ -145,7 +157,7 @@ class PlaybackController(QObject):
             return False
         sink.start(self._local_pulse(self.doc.cursor_s))
         controls = self.source.controls
-        if not controls.muted and controls.effective_a == 0 and controls.effective_b == 0:
+        if not controls.muted and controls.base_a == 0 and controls.base_b == 0:
             self.message.emit("Playing at power 0 — raise power A/B in the Output panel.")
         self._was_playing = True
         self.playingChanged.emit(True)
@@ -172,6 +184,7 @@ class PlaybackController(QObject):
 
     def _stopped(self) -> None:
         self.source.set_live(None)        # never leave a live monitor behind
+        self.clear_hold()                 # the next Play starts at full level
         self._was_playing = False
         self.playheadChanged.emit(-1.0)
         self.playingChanged.emit(False)

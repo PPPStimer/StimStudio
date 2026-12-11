@@ -1,0 +1,40 @@
+# Once a day (and after projects are added): copy the 👍/👎 of each project's
+# rating issue into index.csv; open rating issues for new projects.
+name: Update ratings
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    branches: [main]
+    paths: [index.csv]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: ratings
+  cancel-in-progress: false
+
+jobs:
+  ratings:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Update index.csv
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python scripts/update_ratings.py --create-missing
+      - name: Commit
+        run: |
+          if ! git diff --quiet index.csv; then
+            git config user.name "community-bot"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -am "Update ratings"
+            git push
+          fi

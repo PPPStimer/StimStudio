@@ -85,14 +85,57 @@ class Controls:
     limit_b:    int   = POWER_MAX
     muted:      bool  = False
     soft_start: float = 2.0
+    #: "hold to pause": while held the power fades to 0 in ``hold_down_s``; on
+    #: release it comes back in ``hold_up_s``. ``hold_t`` is the time.monotonic()
+    #: of the last change and ``hold_from`` the level (0..1) at that moment, so a
+    #: change in mid-fade continues from where the level was.
+    hold:        bool  = False
+    hold_t:      float = 0.0
+    hold_from:   float = 1.0
+    hold_down_s: float = 0.15
+    hold_up_s:   float = 1.5
+    #: set by the watchdog from its own thread when the GUI stops responding:
+    #: power 0 on every output until the GUI is back and stops the output
+    frozen:      bool  = False
+
+    def level(self, now: float | None = None) -> float:
+        """0..1 factor on the power: 0 while frozen, the hold fade otherwise."""
+        if self.frozen:
+            return 0.0
+        if not self.hold and self.hold_from >= 1.0:
+            return 1.0
+        now = time.monotonic() if now is None else now
+        dt = max(0.0, now - self.hold_t)
+        if self.hold:
+            span = self.hold_down_s
+            return 0.0 if span <= 0 else clamp(self.hold_from - dt / span, 0.0, 1.0)
+        span = self.hold_up_s
+        return 1.0 if span <= 0 else clamp(self.hold_from + dt / span, 0.0, 1.0)
 
     @property
-    def effective_a(self) -> int:
+    def base_a(self) -> int:
+        """Power A after the limit, before hold / watchdog."""
         return int(clamp(self.power_a, 0, self.limit_a))
 
     @property
-    def effective_b(self) -> int:
+    def base_b(self) -> int:
         return int(clamp(self.power_b, 0, self.limit_b))
+
+    @property
+    def effective_a(self) -> int:
+        """The power that reaches the device: limit, hold fade and watchdog applied."""
+        return int(round(self.base_a * self.level()))
+
+    @property
+    def effective_b(self) -> int:
+        return int(round(self.base_b * self.level()))
+
+    def with_hold(self, on: bool, now: float | None = None) -> "Controls":
+        """A copy with the hold pressed (*on*) or released, fading from the current level."""
+        if bool(on) == self.hold:
+            return self
+        now = time.monotonic() if now is None else now
+        return replace(self, hold=bool(on), hold_t=now, hold_from=self.level(now))
 
 
 @dataclass(frozen=True, slots=True)

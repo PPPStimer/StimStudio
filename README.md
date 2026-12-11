@@ -13,11 +13,24 @@ In StimStudio you build an electrostimulation signal on a timeline from clips, g
 
 You can write a script to a video, record it live with the mouse, or let the session builder assemble a whole session. The built-in safety check shows sudden jumps and long stretches at the peak.
 
-Version **1.0.0**. Released under the [MIT License](LICENSE).
+Version **1.2.0**. Released under the [MIT License](LICENSE).
 
 > **Warning.** Electrical stimulation can injure you. Read [Safety](#safety) before you connect any device. StimStudio is not a medical device, and you use it at your own risk.
 
-![Main window: tracks with generator clips and a triphase clip, the Output dock, the master output and the triphase position panel](docs/1.JPG)
+![StimStudio playing a project: four tracks of generator clips, the playhead, the master output and the triphase pattern in the editor](docs/stimstudio-playback.gif)
+
+**[⬇ Download the Windows program](https://github.com/PPPStimer/StimStudio/releases/latest)** (`StimStudio-<version>-win64.zip`: unpack and run `StimStudio.exe`, no Python needed) · [run from the sources](#from-the-sources) · [what's new](CHANGELOG.md)
+
+### New in 1.2
+
+* **Windows program**: a portable zip with `StimStudio.exe`, checked by `SHA256SUMS` — no Python, no installer.
+* **[Community projects](#community-projects)**: open a video and StimStudio offers ready-made projects other people made for it, best rated first; share yours with *Publish to community…*.
+* **[Plugins](#plugins-your-own-generators)**: write your own generators in Python, with the same controls as the built-in ones.
+* **[Variations](#variations)**, clip groups, time stretch, track conversion (standard ↔ triphase), stage lengths, new *Scenes* and *Physical models* generators.
+* **Hold to pause**, power keys, a watchdog, a session log and a PDF project report.
+* The interface in **English, Russian, German, Spanish, Chinese and Japanese**, an interactive tour and a demo project.
+
+![The main window: tracks with generator clips, markers, the inspector and the triphase pattern in the Pattern editor](docs/stimstudio-main.png)
 
 ---
 
@@ -36,6 +49,7 @@ Version **1.0.0**. Released under the [MIT License](LICENSE).
    * [Beat marks and patterns](#beat-marks-and-patterns)
 7. [Markers](#markers)
 8. [Generators](#generators)
+   * [Plugins (your own generators)](#plugins-your-own-generators)
 9. [Pattern editor](#pattern-editor)
 10. [Presets](#presets)
 11. [Effects](#effects)
@@ -53,6 +67,7 @@ Version **1.0.0**. Released under the [MIT License](LICENSE).
 21. [Import](#import)
 22. [Project, autosave, files](#project-autosave-files)
     * [Media files: relative paths and Collect files](#media-files-relative-paths-and-collect-files)
+    * [Community projects](#community-projects)
 23. [Keyboard and mouse](#keyboard-and-mouse)
 24. [Command line](#command-line)
 25. [How the signal is mixed](#how-the-signal-is-mixed)
@@ -93,6 +108,8 @@ StimStudio is not a medical device. It is not intended to diagnose, treat, cure 
 * **Soft start** raises the level smoothly at start, over 2 s by default. A normal stop (Space or Stop) fades out over 0.3 s.
 * **The Slew limiter effect** limits how fast amplitude can rise. On the master it protects against sudden jumps, triphase tracks included.
 * **Safety check** checks the project after every change and warns about serious problems before Play and export; see [Safety check](#safety-check-and-intensity-map).
+* **Hold to pause:** hold **H** (or the **Hold** button on the toolbar): the output fades to 0 in 0.15 s and comes back smoothly when you let go (1.5 s by default, set in Power keys…).
+* **Watchdog:** if the program stops responding for 3 seconds while output is running, the output is silenced from a separate thread (it doesn't need the frozen window) and stopped; a message says so when the program is back. Press Play to continue.
 * Playback never runs longer than 2 hours without pressing Play again.
 * Closing the window or changing the device **silences the output**.
 * The **Intiface** output hasn't been tested on real devices yet. Raise power gradually.
@@ -100,6 +117,20 @@ StimStudio is not a medical device. It is not intended to diagnose, treat, cure 
 ---
 
 ## Installation and launch
+
+### Windows program (no Python needed)
+
+Download `StimStudio-<version>-win64.zip` from the [releases page](https://github.com/PPPStimer/StimStudio/releases), unpack it anywhere (a folder of your own, a USB stick; no administrator rights needed) and start `StimStudio\StimStudio.exe`. Keep the `_internal` folder next to it. To update, unpack the new version in place of the old one: settings, autosave, session log and your presets are kept outside the program folder.
+
+* The program isn't digitally signed, so on the first start Windows may show *Windows protected your PC*: **More info → Run anyway**. Antivirus programs sometimes flag freshly built programs of this kind; `SHA256SUMS` next to the zip on the releases page lets you check that the download is the published file (`certutil -hashfile StimStudio-<version>-win64.zip SHA256`).
+* Everything works as from the sources except **Motion → stim**, which uses its built-in direction estimate (OpenCV isn't included), and the rare audio formats that only librosa reads (WAV, FLAC, OGG, MP3 and AIFF all open).
+* `StimStudio.exe --selftest report.txt` checks the program's parts (presets, sound libraries, video, Qt plugins, the main window) without playing anything and writes what it found.
+* The command-line tools (`render`, `stems`, `info`) need the sources: `python -m stimstudio`.
+* The program includes PyQt6 (GPL v3), so the build as a whole is distributed under the GPL v3; `THIRD-PARTY-NOTICES.txt` lists every part and its license.
+
+**Building it yourself:** `python tools/build_exe.py` (Python 3.14 on Windows). It makes a clean environment in `build\venv` with the exact versions from `tools/build-requirements.txt`, runs PyInstaller with `tools/StimStudio.spec` (one folder, no console), runs `--selftest` on the result and packs `dist\StimStudio-<version>-win64.zip` with `SHA256SUMS`. `--clean` rebuilds from scratch, `--no-zip` skips the zip. Releases don't need a local build: a pushed version tag (`v1.2.0`) starts the *Release* workflow (`.github/workflows/release.yml`), which builds and self-tests the program on GitHub's Windows machine and makes the release page with the zip, `SHA256SUMS` and the notes from CHANGELOG.md (Actions → Release → Run workflow rebuilds an existing release).
+
+### From the sources
 
 You need Python **3.14+**. StimStudio is developed and tested on Python 3.14 under Windows, and the minimum versions of its dependencies are the ones it is tested with.
 
@@ -116,6 +147,7 @@ pip install -e .[dev]            # pytest
 python StimStudio.pyw                   # the editor (or double-click StimStudio.pyw)
 python StimStudio.pyw project.stimproj  # open a project
 python StimStudio.pyw --scale 1.25      # the whole interface 25 % larger (this run only)
+python StimStudio.pyw --selftest       # check that every part loads, print a report
 python -m stimstudio gui                # the same
 ```
 
@@ -123,7 +155,16 @@ python -m stimstudio gui                # the same
 
 **Interface size.** StimStudio follows the Windows display scale (Settings → Display → Scale) and fits its window, docks and dialogs to the screen: on a small screen or at a large scale (1920×1080 at 150 % leaves 1280×720 for the interface) the docks and big windows scroll instead of running off the screen. If everything is too small or too large for you, choose **View → Interface size** (applied at the next start): 110–200 % makes everything larger on top of the Windows scale, 80–90 % makes the text smaller (Qt can't draw below the display's own scale without leaving old pixels on screen). For one run, start with `--scale 1.5`; the `QT_SCALE_FACTOR` environment variable does the same.
 
-All plots and the timeline are rendered **in hardware through OpenGL**. If OpenGL isn't available (virtual machine, remote desktop), switch to software rendering with the environment variable `STIMSTUDIO_SOFTWARE_RENDER=1`.
+**Linux.** The `sounddevice` package from pip doesn't include PortAudio on Linux. Without it the sound card outputs fail with "PortAudio library not found", so install it first:
+
+```
+sudo apt install libportaudio2
+python3 -m sounddevice           # should list the sound devices
+```
+
+In the Output dock pick *system default* (or `pulse` / `pipewire`), not a raw `hw:` device: the sound server keeps those busy.
+
+All plots and the timeline are rendered **in hardware through OpenGL**. Without a usable GPU (a virtual machine, remote desktop) OpenGL runs on the CPU instead (Mesa llvmpipe). Everything is then much slower, and the window title ends with *CPU render - may cause stability problems*. You can switch to Qt's plain software rendering with the environment variable `STIMSTUDIO_SOFTWARE_RENDER=1`.
 
 ---
 
@@ -135,16 +176,20 @@ All plots and the timeline are rendered **in hardware through OpenGL**. If OpenG
 4. **Start playback.** **Space** plays/pauses from the cursor, **Esc** stops immediately.
 5. **Save and export.** Ctrl+S saves a `.stimproj` project, **File → Export…** exports `.hwl` or audio.
 
+On the first start a short **interactive tour** walks through the window (Help → Interactive tour… starts it again), and **Help → Open demo project** opens a finished example.
+
+![The first page of the interactive tour with the language choice](docs/stimstudio-tour.gif)
+
 ---
 
 ## Interface
 
 | Area | What's there |
 |---|---|
-| **Toolbar** | Time (cursor or playhead), Play, Stop, Loop, Follow playhead, BPM, grid snap (Snap), Add track, zoom, Export .hwl, **PANIC** |
+| **Toolbar** | Time (cursor or playhead), Play, Stop, Loop, Follow playhead, **Hold** (hold to pause), BPM, grid snap (Snap), Add track, zoom, Export .hwl, **PANIC** |
 | **Overview** (above the timeline) | The whole project as one strip: intensity map, markers, safety issues, a frame around the visible area. Click and drag to scroll, wheel to zoom |
 | **Song Editor** (centre) | Ruler with markers and an intensity strip, track headers, clips, track lanes (via ▶), cursor, playhead, loop region |
-| **Browser** (left) | **Generators** (by category) and **Presets** tabs |
+| **Browser** (left) | **Generators** (by category) and **Presets** tabs, each with a search field and a ★ Favourites group |
 | **Inspector** | Properties of the selected clip: name, start, length, trim, fades, gain, mute, generator, seed, parameters |
 | **Effects** | Effect chains: **Track**, **Clip**, **Master** tabs |
 | **Modulation** | Modulation routes from audio |
@@ -161,13 +206,15 @@ Docks can be dragged, tabbed together, floated and closed. A closed dock comes b
 
 | Menu | Items |
 |---|---|
-| **File** | New, Open, Open recent, Save, Save As, Project media…, Open video…, Import audio, Import funscript, Import beat timestamps (CSV), Import .hwl as clip, Import .parthwl clip, Export…, Export .hwl, Export audio, Export funscript, Export clip as .parthwl, Quit |
-| **Edit** | Undo, Redo, Cut, Copy, Paste at cursor, Delete, Duplicate, Split at cursor, Glue clips, Mute/unmute clip, Save clip as preset, Select all, Clear all markers |
+| **File** | New, Open, Open recent, Save, Save As, Project media…, Open video…, Import audio, Import funscript, Import beat timestamps (CSV), Import .hwl as clip, Import .parthwl clip, Export…, Export .hwl, Export audio, Export funscript, Export clip as .parthwl, Project report (PDF)…, Pack project (.stimzip)…, Quit |
+| **Edit** | Undo, Redo, Cut, Copy, Paste at cursor, Delete, Duplicate, Split at cursor, Glue clips, Mute/unmute clip, Group / Ungroup clips, Variations of clip…, Save clip as preset, Select all, Clear all markers |
 | **Transport** | Play, Stop, PANIC, Loop, Loop selected clips, Loop between markers, Clear loop region, Record take, Add marker at cursor, Previous / Next marker, Follow playhead |
-| **Track** | Add track, Add triphase track, Add modulator track (audio), Duplicate track, Delete track, Session builder…, Video motion → stim…, Detect scene cuts → markers…, Triphase calibration… |
-| **Tools** | Utilities in separate windows: Color rhythm from video…, Triphase audio → stim clip…; duplicates of Video motion → stim… and Detect scene cuts → markers… |
-| **View** | Zoom, Project overview bar, Video full screen (F11), dock visibility, Interface size |
-| **Help** | Keyboard shortcuts (F1), Support development…, About |
+| **Track** | Add track, Add triphase track, Add modulator track (audio), Duplicate track, Delete track, Convert track (standard ↔ triphase)…, Session builder…, Video motion → stim…, Detect scene cuts → markers…, Triphase calibration… |
+| **Tools** | Utilities in separate windows: Color rhythm from video…, Triphase audio → stim clip…, Session log…; duplicates of Video motion → stim… and Detect scene cuts → markers… |
+| **View** | Zoom, Project overview bar, Video full screen (F11), dock visibility, Interface size, Language |
+| **Help** | Keyboard shortcuts (F1), Customize shortcuts…, Interactive tour…, Open demo project, Support development…, About |
+
+**Language.** **View → Language** switches the interface between English, Russian, German, Spanish, Chinese and Japanese, or *System* (the language of Windows); it applies at the next start. At the very first start the tour's welcome page has the same choice and a **Restart in this language** button (the tour then starts again in that language). Qt's own buttons and text field menus follow too. Names of presets and Howl activities, units and file formats stay as they are. `STIMSTUDIO_LANG=de` (environment) overrides the setting for one run.
 
 ---
 
@@ -215,12 +262,15 @@ Expanded lanes show the **final track signal** after effects, envelopes and modu
 * add: double-click a track, drag a generator or preset from the browser, or double-click in the browser (the clip lands at the cursor);
 * move by dragging, including onto another track of the same type; **Ctrl+drag** copies;
 * change the length with the right edge; the left edge **trims the start** — the activity is still simulated from zero, so it stays continuous;
+* **time stretch:** **Ctrl+drag the right edge** of a generator or pulse clip, or set **Stretch** (10–1000 %) in the inspector: 200 % plays the same content twice as long (slower), 50 % twice as fast; frequencies stay. The trim, the clip's effects and their automation stay in the clip's own (source) time, splitting keeps the stretch, and `.parthwl` stores it;
 * **fades** — the small squares in the clip's top corners;
 * grid snap per Snap: bars, beats, seconds, the 25 ms pulse; edges **stick** to markers and to other clips' edges within 8 px; **Alt** turns snapping off;
 * split at the cursor (**S**), glue the selected clips (**Ctrl+J**), duplicate (**Ctrl+D**), mute (**M**);
 * copy, cut and paste at the cursor (**Ctrl+C / Ctrl+X / Ctrl+V**);
 * delete (**Del**), select all (**Ctrl+A**), rubber-band selection, toggle selection with Shift+click;
-* clip right-click: Split here, Glue selected clips, Duplicate, Mute, Save as preset, Delete.
+* **groups:** **Ctrl+G** groups the selected clips (also across tracks); clicking one clip of a group selects the whole group, so it moves, copies and deletes together. **Alt+click** picks a single clip of a group, **Ctrl+Shift+G** ungroups. Grouped clips have a coloured bar under the title and a ⛓ mark; copies of a group form a new group of their own;
+* **variations** (**Ctrl+Shift+V** or right-click → Variations…): see [Variations](#variations);
+* clip right-click: Split here, Glue selected clips, Duplicate, Group clips, Ungroup, Variations…, Mute, Save as preset, Delete.
 
 Any action can be undone with Ctrl+Z.
 
@@ -239,6 +289,17 @@ What happens where clips on one track overlap is set by the track's **Clip overl
 * Muted (M) clips take no part in overlaps and leave no "holes".
 
 **Smooth joins** smooths butt joints (one clip ends exactly where the next begins). Turn it on with the *Smooth butt joints* checkbox in the same menu; it's off by default. Without it, amplitude, frequency and position jump instantly at the joint, and Safety check catches such jumps. With smoothing, the values move smoothly (S-curve) from the end of one clip to the start of the next within the *Join length* window (0.1–2 s, 0.25 s by default) centred on the joint; outside the window the signal is unchanged. *Join length* also sets the ramp length of a nested clip in Crossfade mode.
+
+### Variations
+
+**Edit → Variations of clip…** (Ctrl+Shift+V, or the clip's right-click menu) shows the clip next to several copies whose generator parameters are nudged at random. Each card shows the curve (the first 60 s of long clips) and what changed.
+
+![The Variations window: the original clip and mutated copies with their curves and what changed](docs/stimstudio-variations.png)
+
+* **Strength** — how far a parameter may move, in % of its range (5–60 %); **Count** — 2 to 9 variations; **Shuffle** — draw new ones.
+* **Not louder than the original** (on by default): a variation that would peak higher gets a lower clip gain.
+* **Use** puts the variation in place of the clip (one Ctrl+Z undoes it), **Add** puts it on the same track right after the clip, **Evolve** makes it the base for the next round.
+* Works on generator clips (numbers move within their range, choices switch now and then, random generators get a new seed) and on patterns (a new seed). The window isn't modal, so PANIC stays within reach.
 
 **Glue clips** (**Ctrl+J**, the Edit menu or right-click) renders the selected clips of one track into a single clip of finished pulses: fades, clip effects, crossfades and smoothed joins are baked in, and it sounds the same. Handy for moving and copying an assembled fragment as a whole. One Ctrl+Z undoes it; each track needs at least two selected clips.
 
@@ -308,6 +369,8 @@ Markers are named points on the timeline: a scene start, a hit, a session phase.
 
 The 🎲 sign marks a random generator: the result depends on *seed*, and the **New seed** button in the inspector gives a new variant. The ♩ sign marks sync to the project BPM.
 
+![Switching a clip between generators: the inspector, the clip and its curve in the Pattern editor change together](docs/stimstudio-generators.gif)
+
 ### Howl activities
 Exact ports of Howl's activities (Kotlin → Python). All 🎲. What each activity represents is described in the Howl wiki's [List of activities](https://github.com/Amethyst-Sysadmin/Howl/wiki/List-of-activities).
 
@@ -319,10 +382,26 @@ Exact ports of Howl's activities (Kotlin → Python). All 🎲. What each activi
 | Milkmaster 3000 | — (stages) |
 | Chaos | cycle duration (stages) |
 | Luxury HJ | bonus probability, amplitude and timing spread, manual mode, speed, bonus channel and speed (stages) |
-| Opposites, Calibration 1, Calibration 2, Fast/slow, Relentless, Overflowing, Succubus | — (some have stages) |
-| BJ Megamix | manual mode, speed, stage |
+| Opposites, Calibration 1, Calibration 2, Fast/slow, Relentless, Overflowing, Succubus | — (Calibration 2, Fast/slow, Relentless, Overflowing and Succubus have stages) |
+| BJ Megamix | manual mode, speed, stage (stages) |
 | Simplex | preset STANDARD / PRO / TURBO |
-| Sine time | manual mode, sine amount and speed, offset, frequency change |
+| Sine time | manual mode, sine amount and speed, offset, frequency change (stages) |
+
+Every activity with stages can have its **stage lengths edited**: see [Pattern editor](#pattern-editor). Without editing they run exactly as in Howl.
+
+### Scenes
+StimStudio's own staged activities, on the same engine as the Howl activities (stages, stage lengths, freeze as manual). All 🎲.
+
+| Generator | What it does |
+|---|---|
+| **Edging** | Cycles of build-up → edge (held, with small teasing dips) → quick drop → rest; each peak a little higher, from the first to the last peak over the set number of cycles. Stroke speed and frequency follow the level. Each phase is a stage. Manual mode: level and stroke speed |
+| **Stroke designer** | Strokes along the A ↔ B span: speed, centre, stroke length and grip are picked within ranges for every new pattern (every few seconds, glided to); stroke shapes smooth, quick in, quick out, flick, hold at end or random. Each pattern is a stage. Manual mode: all values fixed |
+
+### Physical models
+| Generator | What it does |
+|---|---|
+| **Bouncing ball** 🎲 | A dropped ball: each bounce comes sooner and hits weaker (bounciness), then a rest and a new drop. The hits can travel A → B, B → A, ping-pong or stay central; the frequency is high at the impact. Each drop is a stage |
+| **Surf** 🎲 | Ocean waves: a swell rolls in (A → B), breaks, foams with a random crackle and washes back; sets of three bigger waves now and then. Each wave is a stage |
 
 ### Shapes
 | Generator | What it does |
@@ -389,6 +468,7 @@ Exact ports of Howl's activities (Kotlin → Python). All 🎲. What each activi
 | **Lissajous / rose** | A Lissajous figure (X:Y ratios and phase) or a rose r = cos(kθ): a dense, slowly changing path across the triangle |
 | **Saltation (rabbit)** | The "rabbit" illusion between electrodes: series of short taps hop along the sequence L, R, N, centre |
 | **Chaotic attractor** 🎲 | A Lorenz or Rössler attractor projected onto the position disc; the third coordinate drives the volume |
+| **Squeeze (centre ↔ edge)** | The point "breathes" out from the centre to the edge and back (out, hold at the edge, back), toward the electrodes in turn, one electrode, a rotating direction or a random one per breath; volume and pulse freq follow the breath |
 
 All triphase generators have *Volume* and *Pulse freq* parameters.
 
@@ -396,6 +476,26 @@ All triphase generators have *Volume* and *Pulse freq* parameters.
 | Generator | What it does |
 |---|---|
 | **WAV import** | A simplified audio conversion, kept from WaveHowl for compatibility. The main route is [audio import](#audio-conversion-and-modulation) |
+
+### Plugins (your own generators)
+
+A generator plugin is a Python file. It defines `Generator` classes the way the built-in generators do: `type_id`, `label`, `category`, a list of `ParamSpec` and `render(n, params, seed)`. The inspector, presets, variations and automation work from the `ParamSpec` list, so a plugin needs no interface code. Plugins whose category isn't one of the browser's groups appear under *Plugins*.
+
+**Tools → Plugins…** manages them:
+* **Enable plugins** — off by default. Nothing in the plugin folder runs until you tick it.
+* The plugin folder is `%APPDATA%\StimStudio\generators` (`~/.config/StimStudio/generators` on Linux). **Open folder** opens it.
+* **Create example** writes `my_generator.py`, a commented example to start from.
+* **Trust**: a new file runs only after you trust it, and the file's sha256 is remembered. If the file changes, it stops loading until you trust it again. **Revoke** takes the trust back. At start, new or changed files open this window instead of running.
+* **Reload plugins** loads the files again after you edit them and re-renders the project.
+* The list shows each file's status (loaded, error with the message, new, changed) and its generators. It also counts render errors.
+
+![The Plugins window with the example plugin loaded](docs/stimstudio-plugins.png)
+
+A broken file is reported and skipped; the others load. A plugin can't replace a built-in generator. If `render` raises an error, the clip plays silence. The output is checked: the length is fixed, NaN becomes 0, values are clipped to 0..1.
+
+A plugin is a program: it runs with your user rights. Trust only files you wrote or checked.
+
+Plugins never travel with presets or projects. A saved project stores the plugin generator's `type_id`, the plugin file name and version, and the rendered pulses of each plugin clip. On a computer without the plugin, the clip shows "Missing generator: …" in the inspector and plays the stored pulses (or silence if there are none). It can't be edited there. The same holds for presets of plugin generators: their cache plays.
 
 ---
 
@@ -405,10 +505,11 @@ The **Pattern editor** dock at the bottom. Double-clicking a clip opens it on th
 
 * **Draw.** Amplitude and frequency curves are drawn with the mouse on channel A, B or both at once. Tools: Smooth (σ), Flat 0.5, Invert, A → B. The dashed line is the clip's final signal after effects and fades; the part hidden by trimming is darkened.
 * **Step Sequencer.** Steps are drawn with the mouse. Tools: Flat, Random, Shift →, A → B. The number of steps is set in the inspector.
-* **Howl activities.** A clip preview and blue **stage** markers.
+* **Activities (Howl, scenes, physical models).** A clip preview and blue **stage** markers.
   * **◀ Stage / Fit stage / Stage ▶** trim the clip exactly to a stage.
   * **From start** removes the trim.
   * **Freeze as manual** switches the activity to manual mode with its parameters at the middle of the clip.
+  * **Stage lengths.** Tick **Edit stage lengths** in the inspector: the current stages are written down and a **slider strip** appears under the graph, with a handle on every stage border. Dragging a handle moves that border: the stage before it gets longer, the one after it shorter (with **Shift** the later stages move along instead). A stage made longer than it was keeps going (the activity simulation continues), a shorter one ends early; stages after the last edited one run free. Each move is one undo step; unticking frees the stages again.
 * **Triphase clip.** A **position panel** with the path, plus Volume, X, Y and freq graphs; the point follows the cursor or the playhead.
 * **Modulator audio clip.** A hint on where to see its signals.
 
@@ -430,6 +531,8 @@ The **Presets** tab in the browser.
   * Noise & chaos: Pink noise, Lorenz drift;
   * Breath & body: Resonance breathing 6 per min, Heartbeat 60 to 110.
 * **My presets** — your presets in the `Documents/StimStudio/Presets` folder. **Refresh** and **Open folder** buttons.
+* **Search** — the field at the top filters by name, folder and group (every word must match). Right-click a preset (or a generator) → **Add to favourites** puts it in the **★ Favourites** group at the top; favourites are remembered.
+* A preset of a *WAV import* clip stores the sound file's path relative to the preset (plus the absolute path as a fallback), so a preset folder can be moved together with its sound files.
 
 Drag a preset onto a track, or double-click it to place it at the cursor. To save the selected clip as a preset, press **Ctrl+Shift+P** or use the clip menu. The format is `.parthwl`, compatible with WaveHowl; see [docs/PARTHWL_FORMAT.md](docs/PARTHWL_FORMAT.md).
 
@@ -480,7 +583,13 @@ The `~` button in a lane header turns on an envelope. You edit it right on the l
 Modes: **×** multiplies the lane signal, **±** offsets it (centre 0.5 = no change), **=** replaces it. Curve shape: linear, hold (steps) or smooth.
 
 ### Effect parameters
-A track effect's card has "**Automate:**" buttons. The parameter gets its own **purple lane** under the track, and the track expands by itself. While an envelope drives the parameter, its field in the form is locked; ✕ in the lane header removes the automation.
+Every effect card (track, clip and master) has "**Automate:**" buttons; pressing one again removes the automation. While an envelope drives the parameter, its field in the form is locked.
+
+* **Track effects:** the parameter gets its own **purple lane** under the track, and the track expands by itself; ✕ in the lane header also removes the automation.
+* **Clip effects:** a strip with the envelope appears in the effect card, spanning the clip. The curve belongs to the clip's content: it moves with the clip, and split and trim keep each point where it was in the content.
+* **Master effects:** a strip in the card that shows the same time span as the song editor and follows its scrolling and zoom.
+
+In a strip, as on a lane: a click adds a point, dragging moves it (snapped to the song editor's grid, freely with **Alt**), right-clicking a point deletes it. Right-clicking empty space chooses the curve (linear, smooth, hold) or flattens it. The red line is the playhead.
 
 All envelope edits can be undone; consecutive edits of one parameter merge into a single undo step.
 
@@ -554,7 +663,7 @@ Also: **smooth** (smoothing, s) and **invert** (1 − s). A muted modulator turn
 
 Video helps you write a script for a clip: the picture runs in sync with the timeline.
 
-![Scripting to a video: the video track with its filmstrip, generator clips on a stim track, the Video dock, and the stages of a Howl activity in the Pattern editor](docs/3.JPG)
+![Scripting to a video: the video track with its filmstrip, generator clips on stim tracks, the Video dock and a Stroke designer clip in the Pattern editor](docs/stimstudio-video.png)
 
 **Open:** **File → Open video…** (Ctrl+Shift+O), drop a video file (MP4, MKV, WebM, AVI, MOV, WMV, MPEG) onto the timeline, or use the **Open video…** button in the **Video** dock.
 
@@ -702,6 +811,7 @@ These are heuristics, not a medical assessment: the thresholds are chosen for ty
 * **The position panel** in the pattern editor: the electrode triangle, the path, the point, and electrodes that glow in proportion to their current.
 * **Track → Triphase calibration…**: centre offset, gain of electrodes N, L and R, and **reach** (how far the edge of the circle shifts the current). The calibration is stored in the project and can be undone.
 * The **Triphase pan** effect spreads a standard track across the triangle.
+* **Track → Convert track (standard ↔ triphase)…** (or right-click the track header) makes a converted copy below the track and mutes the original, in one undo step. Standard → triphase offers two mappings: *Same channel levels* (each pulse is placed where the triphase output gives A → L and B → R the same levels as before; the whole track's volume is scaled down evenly when both channels near full need more than the triphase volume can give — the status bar says by how much) and *A/B balance → position left–right*. Triphase → standard writes the channel levels the triphase output would send. Track effects and lanes stay with the original.
 * **Tools → Triphase audio → stim clip…** converts a ready-made three-phase audio file into a standard or triphase clip; see [Triphase audio → stim clip](#triphase-audio--stim-clip).
 
 ---
@@ -713,6 +823,8 @@ These are heuristics, not a medical assessment: the thresholds are chosen for ty
 * **Stop** — stop with a 0.3 s fade; **Esc** — instant silence.
 * **Loop:** **L** toggles it; dragging with the right mouse button along the ruler sets the region; right-clicking the ruler clears it; **Ctrl+L** loops the selected clips. If no region is set, the whole project loops.
 * **F** — follow the playhead.
+* **Power keys:** **Alt+Up / Alt+Down** raise and lower A and B together, **Alt+Q / Alt+A** channel A, **Alt+W / Alt+S** channel B (Transport → Power). Each press moves the power by a step (2 by default); going up follows a ramp (20 units per second by default, so a held key can't jump the level), going down is immediate. The *max* fields still cap it, *link A/B* moves both, and PANIC or Stop cancel a ramp in progress. The keys, the step and the ramp are set in **Transport → Power → Power keys…** (a warning shows keys already used by other commands). The keys work in every window of the program, but not while a modal dialog is open.
+* **Hold to pause:** while **H** (or the toolbar's **Hold** button) is held, the output fades to 0; on release it comes back smoothly over the *Hold: back in* time (Power keys…). Playback keeps running, so the music and the video stay in sync.
 * Edits reach a running output with the next render (usually in under 0.1 s).
 
 ### Devices (Output dock)
@@ -746,7 +858,8 @@ The Howl address and key, the limits and soft start are remembered between sessi
 * **range:** the whole project, the loop region, or the span under the selected clips;
 * **output:** the **mix** as one file, or **stems**, one file per track (`<project> - 01 <track>.hwl`). Each stem is rendered solo, so master effects and modulation are kept in it;
 * **audio:** continuous or wavelet mode, a sample rate of 44.1, 48 or 96 kHz, and optionally the settings from the Output dock. The **Signal** box lists what will be written before you press Export: format, sample rate, length and samples, file size, mode, tone pitch or carrier and burst rate, wave shape, triphase handling, level and where the settings come from;
-* **funscript:** the four lanes — amplitude and frequency of channels A and B, as positions 0–100, times relative to the start of the range. **4 files** (`name.amp_a.funscript`, `name.amp_b…`, `name.freq_a…`, `name.freq_b…`) or **one multi-axis file** (`axes` with the ids `amp_a`, `amp_b`, `freq_a`, `freq_b`). **Tolerance** (default 1 of 100) drops points that lie on a straight line, so files stay small; 0 keeps every change. Importing these files puts each axis back on its own lane.
+* **funscript:** the four lanes — amplitude and frequency of channels A and B, as positions 0–100, times relative to the start of the range. **A file per axis** (`name.amp_a.funscript`, `name.amp_b…`, `name.freq_a…`, `name.freq_b…`) or **one multi-axis file** (`axes` with the ids `amp_a`, `amp_b`, `freq_a`, `freq_b`). **Tolerance** (default 1 of 100) drops points that lie on a straight line, so files stay small; 0 keeps every change. Importing these files puts each axis back on its own lane.
+* **funscript, triphase:** if the mix has triphase tracks, the **Triphase** row adds them in the axis names [restim](https://github.com/diglet48/restim) reads: `name.alpha.funscript` and `name.beta.funscript` (the position), `name.volume.funscript` and the frequency lane as `name.pulse_frequency.funscript` (or `name.frequency.funscript`, restim's carrier, or none). Alpha points to the neutral electrode N and beta to L, as on restim's phase diagram; 0–100 is −1…1, and points outside the circle are moved onto it. The frequency lane's 0–1 becomes 0–100, which restim maps onto the range in its own settings. The project's triphase calibration isn't applied, since restim has its own. With stems, only the triphase track's stem gets these files.
 
 Audio export runs the same synthesis as the live output: the file matches what the sound card would have played, sample for sample (without soft start).
 
@@ -765,7 +878,7 @@ An exported `.hwl` plays in Howl; see [Howl compatibility](#howl-compatibility).
 | What | How | Result |
 |---|---|---|
 | Audio | File → Import audio, drag and drop | A pulse clip or a modulator track |
-| **Funscript** | File → Import funscript, or drop a `.funscript` | A pulse clip. Single-file scripts, `name.roll.funscript` sets and containers with an `axes` field (axes L0, L1, L2, R0, R1, R2, V0, V1, V2) are supported. Each of the clip's 4 columns can be taken from any axis (position or speed, invert, min/max) or set to a constant. Interpolation linear, smooth or hold; offset in ms. On a triphase track the columns are volume, X, Y and frequency |
+| **Funscript** | File → Import funscript, or drop a `.funscript` | A pulse clip. Single-file scripts, `name.roll.funscript` sets and containers with an `axes` field (axes L0, L1, L2, R0, R1, R2, V0, V1, V2) are supported. Each of the clip's 4 columns can be taken from any axis (position or speed, invert, min/max) or set to a constant. Interpolation linear, smooth or hold; offset in ms. On a triphase track the columns are volume, X, Y and frequency. **restim sets** (`name.alpha.funscript`, `.beta`, `.volume`, `.pulse_frequency` or `.frequency`): choosing one file brings the others along, alpha and beta become the position (X = −beta, Y = −alpha: inverted), and on a standard track a new triphase track is made for them |
 | **Beat marks (CSV)** | File → Import beat timestamps (CSV), or drop a `.csv` | Tracks with blank blocks: a `pattern start…end` group is one block, a run of standalone beats is one block. See [Beat marks and patterns](#beat-marks-and-patterns) |
 | `.hwl` | File → Import .hwl as clip | A pulse clip |
 | `.parthwl` | File → Import .parthwl clip, presets | A generator clip (WaveHowl files) or a pulse clip (HWL Viewer files); WaveHowl effects are converted |
@@ -794,6 +907,46 @@ On opening, the relative path is tried first, then the absolute one. So a projec
 * **Locate…** (or double-click) points the selected file to its new location; if other missing files turn up in the same folder, the program offers to relink them too.
 
 If some files are missing when a project opens, the program says so right away and offers to find them. Autosave stores paths relative to the real project file, so restored work finds its media.
+
+### Packages (.stimzip)
+
+**File → Pack project (.stimzip)…** writes the project and every media file it uses (video, modulator audio, *WAV import* files) into one ZIP archive: `<name>.stimproj` at the top and the files under `media/`, with the project's links pointing there. Video and other compressed formats are stored as they are, the rest is compressed. Packing runs in the background with progress and cancel; a cancelled pack leaves no file. Missing files are listed and left out.
+
+**File → Open** also opens a `.stimzip`: it is unpacked into a new folder next to it (`<name>`, or `<name> (2)` if that exists) and the project opens from there. Only the project file and `media/` are extracted, and no entry can land outside that folder.
+
+### Community projects
+
+Users share ready-made projects for videos in a public GitHub repository ([StimStudio-CommunityProjects](https://github.com/PPPStimer/StimStudio-CommunityProjects)). The lookup is **on by default**.
+
+To turn it off, untick **Look for community projects when I open a video** in **File → Community projects…**. The repository's `index.csv` is downloaded at most once a day (`%LOCALAPPDATA%\StimStudio\community`), and your video is compared with it **on this computer**. Nothing about your files is sent.
+
+![Community projects for the open video (example entries)](docs/stimstudio-community.png)
+
+* **Matching.** The video's fingerprint is the sha256 of its size and three 1 MiB chunks: start, middle and end. It is quick on any file size.
+
+  A project for a file with the same duration (±0.5 s) and the same file name or size is listed as *possibly the same video* (another download or a re-encode).
+* **When a video is opened**, a button in the status bar says how many projects there are. It disappears after a minute.
+* **The list** shows the best rated projects first, then those with the most votes, with author, the StimStudio version used and tags. ⚠ marks a project made with a newer StimStudio.
+* **Download & open**:
+  1. The package is downloaded and its sha256 is checked against the list. A file that doesn't match is refused.
+  2. It is unpacked into a folder next to your video and the project's video is pointed at your file.
+  3. The project opens with **output power at 0** and the Safety panel shown. A shared project can't turn off the safety prompt.
+
+**File → Publish to community…** shares the open project:
+1. You give a title, an author name, tags and notes.
+2. StimStudio writes a `.stimzip` without the video and the modulator audio files. Only their file names remain, and no folders.
+3. It opens a GitHub issue in your browser, filled in with the package's index row (title, author, the video's fingerprint, size, duration and file name, the package's sha256). Attach the `.stimzip` to the issue and submit it.
+4. The repository checks the package (format, size, no media that isn't allowed, the safety check), and a moderator adds it. Ratings come from 👍 / 👎 on the project's rating issue.
+
+Share only your own work, and no videos, video audio or links to videos. The template of the repository (rules, `index.csv`, checks and workflows) is in `tools/community_repo/`.
+
+### Session log
+
+**Tools → Session log…** lists what was played: start, length, time actually played, project, output, power A and B (peak / average of the effective power), whether PANIC was pressed, the clips heard, and a **Note** you can type in (double-click). Playback runs of the same project less than 10 minutes apart count as one session. **Export CSV…**, **Delete selected** and **Open folder** are below the list. The log is kept only on this computer (`%LOCALAPPDATA%\StimStudio\sessions.json`); untick **Keep a session log** to stop recording.
+
+### Project report (PDF)
+
+**File → Project report (PDF)…** writes an A4 PDF for checking or sharing a project: a summary (length, tempo, tracks / clips / markers, peak and average level of A and B, time spent at 70 % or more and the longest stretch of it), a graph of the output level over time with the places the safety check flagged and the markers, the tracks, the generators and sources used, the effects, the safety check's findings, the markers and every clip per track. It is rendered in the background with progress and cancel.
 
 ---
 
@@ -827,13 +980,17 @@ The full list is in **Help → Keyboard shortcuts (F1)**.
 | Ctrl+Shift+L | Loop between the markers around the cursor |
 | Ctrl+E / Ctrl+Shift+E | Export .hwl / export dialog |
 | Ctrl+Shift+P | Save the clip as a preset |
+| H (hold) | Hold to pause: fade out while held, back on release |
 | F1 | Keyboard reference |
+
+**Help → Customize shortcuts…** gives any command (menu commands, Song editor tools, power keys, Hold) another key or none: search by name or key, **Reset to default** for one command, **Reset all to defaults**. Keys used twice are shown in red. PANIC always stays on **Esc**. Keys without Ctrl or Alt don't work while you type in a text field.
 
 | Mouse | Action |
 |---|---|
 | Double-click a track | Add a clip |
 | Drag a clip / Ctrl+drag | Move / copy |
 | Clip edge | Length and start trim |
+| Ctrl+drag the right clip edge | Time stretch (generator and pulse clips) |
 | Squares in the clip's corners | Fades |
 | Alt while dragging | No snapping to the grid, markers and clip edges |
 | Slide a clip over its neighbour | A crossfade as long as the overlap (Crossfade mode) |
@@ -897,11 +1054,17 @@ Rendering runs in the background on a snapshot of the project and caches expensi
 | `stimstudio/gui` | The document (model, undo, background render), commands, Song Editor, Pattern editor, panels |
 | `tools/make_presets.py` | Rebuilds the bundled presets |
 | `tools/ui_audit.py` | The interface on other screens and display scales, checked on any one monitor (see below) |
+| `stimstudio/generators/plugins.py` | User generator plugins: discovery, sha256 trust store, isolated loading, guarded `render` |
+| `stimstudio/io/community.py` | Community projects: video fingerprint, `index.csv`, matching, daily cached index, verified download, publishing |
+| `tools/community_repo/` | Template of the community repository: rules, `index.csv`, `validate_package.py`, submission and rating workflows |
+| `tools/i18n_extract.py` | Translations: lists the interface strings in the code, coverage per language, `--missing ru` for what is left to translate, `--unused ru` for catalog entries no longer used |
+
+**Translations** are JSON catalogs in `stimstudio/resources/i18n/<lang>.json`, mapping each English string to its translation (`{0}`, `{1}` stand for the values of f-strings, in any order). The code stays in English and needs no `tr()` calls: `stimstudio/i18n.py` translates the texts given to Qt (labels, buttons, menus, tooltips, message boxes, file dialogs), and the few texts Qt never sees as strings (tree and table items) go through `i18n.tr()`. A new string falls back to English until it is in the catalog.
 
 The core (`core`, `generators`, `effects`, `audio`, `io`, `outputs`) doesn't depend on Qt and is tested without the interface.
 
 ```
-python -m pytest           # 919 tests
+python -m pytest           # 1076 tests
 ```
 
 The GUI tests run without a screen: the Qt offscreen platform, software rendering, settings in a temporary ini file (not the registry), autosave in a temporary folder. Some tests compare results with the original projects:
@@ -909,7 +1072,7 @@ The GUI tests run without a screen: the Qt offscreen platform, software renderin
 * the effects match the HWL Viewer reference (`tests/data/golden.npz`);
 * the frequencies in audio conversion match `hwlfromaudio`.
 
-**Other screens and display scales.** `python tools/ui_audit.py` opens the main window, every dock, the Pattern editor and Output pages and every dialog and Tools window on virtual screens (Qt's offscreen platform with a configured screen): 1920×1080, 1366×768, 1600×900, 2560×1440 and 3840×2160, each at 100 %, at the Windows display scales used on it (up to 175–200 %) and at 80 % (View → Interface size), 18 profiles, 4 at a time. It saves screenshots in device pixels and reports text that doesn't fit its widget, widgets pushed out of their parent, contents cut by a scroll area that doesn't scroll, windows larger than the screen, a hidden PANIC button and painted text under 10 px; results in `ui_audit/index.html` (`--list` for the profiles, `-p 1920x1080@150` for one, `--fail` for an exit code). `tests/test_ui_scale.py` runs the three tightest profiles. The offscreen platform draws with the Fusion style, the real app with the native Windows one. To look at the real app the same way: `python StimStudio.pyw --scale 1.5` on a 100 % monitor shows what a 150 % one sees. To look at the real app the same way: `python StimStudio.pyw --scale 1.5` on a 100 % monitor shows what a 150 % one sees.
+**Other screens and display scales.** `python tools/ui_audit.py` opens the main window, every dock, the Pattern editor and Output pages and every dialog and Tools window on virtual screens (Qt's offscreen platform with a configured screen): 1920×1080, 1366×768, 1600×900, 2560×1440 and 3840×2160, each at 100 %, at the Windows display scales used on it (up to 175–200 %) and at 80 % (View → Interface size), 18 profiles, 4 at a time. It saves screenshots in device pixels and reports text that doesn't fit its widget, widgets pushed out of their parent, contents cut by a scroll area that doesn't scroll, windows larger than the screen, a hidden PANIC button and painted text under 10 px; results in `ui_audit/index.html` (`--list` for the profiles, `-p 1920x1080@150` for one, `--fail` for an exit code). `tests/test_ui_scale.py` runs the three tightest profiles. The offscreen platform draws with the Fusion style, the real app with the native Windows one. To look at the real app the same way: `python StimStudio.pyw --scale 1.5` on a 100 % monitor shows what a 150 % one sees.
 
 In code: size big windows with `metrics.fit_to_screen()` and give them `metrics.scroll_body()`; cap large minimum widths with `metrics.cap_to_screen()`; draw text with `metrics.paint_font()` (never under 10 px); avoid `setFixedWidth()` on widgets that hold text.
 
@@ -925,9 +1088,9 @@ The WaveHowl and HWL Viewer sources aren't in the repository. The tests that nee
 * **The Pulse freq lane has two roles** on a triphase track: the carrier pitch in continuous audio and the pulse rate for Howl. There's no separate lane for the carrier.
 * **Wavelet audio and `.hwl`** carry triphase without phase.
 * **Triphase audio** has been tested on synthetic files and on StimStudio's own continuous render, but not on third-party three-phase files. The position is recovered in StimStudio's electrode model. If a file was made with a different model (for example, in restim), the sensations may differ slightly, and points beyond the physical limit of the model move to the edge of the circle.
-* **Effect parameter automation** exists only on tracks: clips and the master don't have it.
+* **Triphase funscripts for restim** follow restim's documented axis names and its alpha/beta orientation, but haven't been tried in restim itself yet.
 * **Master effects** act on triphase volume and frequency, but not on position.
-* **Media files** aren't embedded in `.stimproj`: links are stored (relative and absolute); use *Collect files* to move a project. File paths inside presets (`.parthwl` with WAV import) stay absolute.
+* **Media files** aren't embedded in `.stimproj`: links are stored (relative and absolute); use *Collect files* or *Pack project (.stimzip)* to move a project. Media used only inside pattern pools isn't packed.
 * **Glue** bakes the sound of the clips as they mix with each other; if the glued clips overlapped unselected ones, the result at those joints may differ slightly.
 * **Video sync** has been checked by logic tests against a player model, but not with live playback on a real output; adjust the output latency with the **Offset** field.
 * **Intiface** has been tested against a simulated server (Buttplug protocol v3), but not with a real Intiface Central and toys.
@@ -968,8 +1131,10 @@ At every launch one of two windows opens:
 
 You can open the support window by hand with **Help → Support development…**. There you can also change or clear the nickname.
 
+**New versions.** Both windows check the latest release on GitHub (`api.github.com/repos/PPPStimer/StimStudio/releases/latest`). If it's newer than the running version, a yellow banner shows both versions and a **Download** button that opens the release page. The thank-you window then stays open until you close it. Drafts and pre-releases are ignored, and without a network the check is skipped silently.
+
 * **Network.** The window's content and the donor list are loaded in the background from the project site (`donate.yml` and `Heroes.csv` on `raw.githubusercontent.com`), which doesn't delay the program's start. The nickname isn't sent to the server: it's checked against the downloaded list on your computer. A new donor appears on the list after a delay of up to a few minutes.
-* **Without a network** the support window isn't shown. A confirmed donor still sees the thank-you window.
+* **Without a network** the support window isn't shown (and nothing is said about updates). A confirmed donor still sees the thank-you window.
 * **The nickname** is stored in `~/.pppstimer/donor.json`. The file is shared by all programs that use this folder, so you only need to enter the nickname once.
 * **Safety.** The windows don't block the main window, so **PANIC** works while one is open. **Esc** in them acts as PANIC and doesn't close the window. If output is already running at startup, the window waits until it stops.
 

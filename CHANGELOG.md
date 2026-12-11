@@ -3,6 +3,55 @@
 All notable changes to StimStudio are recorded here, briefly.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-11
+
+### Added
+- The window title ends with "CPU render - may cause stability problems" when OpenGL has no GPU and runs on the CPU (Mesa llvmpipe and similar, e.g. in a virtual machine).
+- README: Linux needs `sudo apt install libportaudio2` for the sound card outputs (otherwise "PortAudio library not found"), and the note on CPU rendering in virtual machines.
+- **Stage lengths** for activities with stages: tick **Edit stage lengths** in the inspector and drag the handles on the slider strip under the graph in the Pattern editor (Shift moves the later stages too). A longer stage keeps going, a shorter one ends early; each stage's own randomness no longer depends on the stages before it, so moving one border keeps the rest.
+- Generators **Edging** (build → edge → drop → rest cycles with rising peaks) and **Stroke designer** (strokes with set position, length, speed, grip and shape) in the new browser group *Scenes*; **Bouncing ball** and **Surf** in the new group *Physical models*. All have stages.
+- **StimVid analysis import** (File → Import StimVid analysis…, also offered when a video with a `<name>.stimvid.json` next to it is opened): the action segments StimVid mapped to generators become clips on a "StimVid actions" track whose level follows the video's motion (envelope depth), plus scene-cut / segment markers and optionally a "StimVid motion" pulse track — one undo step. Reads `.stimvid.json` versions 1 and 2.
+- Triphase generator **Squeeze (centre ↔ edge)**: the point breathes out toward an electrode, a rotating or random direction and back.
+- **Automation of clip and master effects**: the *Automate* buttons now work in every effect card; a clip or master parameter gets an envelope strip in its card (clip curves move with the clip's content through moves, splits and trims; master strips follow the song editor's view and show the playhead).
+- **Funscript export of triphase tracks for restim**: position as `.alpha` / `.beta` (alpha towards N, beta towards L), `.volume` and the frequency lane as `.pulse_frequency` or `.frequency` (Triphase row in the export dialog).
+- The donation and thank-you windows say when a newer StimStudio release is on GitHub, with a **Download** button to the release page.
+- **Search and favourites** in the browser: a search field on the Generators and Presets tabs, and a ★ Favourites group (right-click → Add to favourites).
+- **Clip groups**: Ctrl+G / Ctrl+Shift+G; a group selects, moves, copies and deletes together, Alt+click picks one clip; copies get a group of their own.
+- **Variations** of a clip (Ctrl+Shift+V): mutated copies with previews and what changed; Use, Add, Evolve; by default never louder than the original.
+- **restim funscript import**: an alpha / beta / volume / pulse_frequency set becomes a triphase clip (one file brings its siblings; a new triphase track when needed).
+- **Power keys**: Alt+Up/Down (A+B), Alt+Q/A (A), Alt+W/S (B) with a step and an upward ramp, set in Transport → Power → Power keys….
+- **Session log** (Tools → Session log…): time, length, power peak / average, PANIC, clips played and a note per session; CSV export; can be turned off.
+- **Windows program**: `tools/build_exe.py` builds `StimStudio.exe` (PyInstaller, one folder, no console) in a clean environment, self-tests it and packs `StimStudio-<version>-win64.zip` with `SHA256SUMS`, LICENSE and third-party notices.
+- The **Release** workflow: a pushed version tag builds the Windows program on GitHub and makes the release page with the zip, `SHA256SUMS` and the CHANGELOG notes.
+- `--selftest [REPORT]`: checks presets, rendering, the sound and video libraries, the outputs, Qt plugins and the main window, without playing anything; exit code = failed checks.
+- **Packages**: File → Pack project (.stimzip) puts the project and its media in one archive; File → Open unpacks a .stimzip into a folder next to it.
+- **Clip time stretch**: Ctrl+drag the right edge of a generator or pulse clip, or Stretch (10–1000 %) in the inspector; the content plays slower or faster with the same frequencies. Splits, `.parthwl` and projects keep it.
+- **Convert track (standard ↔ triphase)** (Track menu, track header right-click): a converted copy below, the original muted; standard → triphase by channel levels (A → L, B → R) or A/B balance → position.
+- **Hold to pause** (hold H, or the Hold button): the output fades out while held and comes back smoothly on release; the return time is set in Power keys….
+- **Watchdog**: if the program stops responding for 3 s during output, the output is silenced from a separate thread and stopped.
+- **Project report (PDF)** (File menu): summary, output level graph with safety findings and markers, tracks, generators, effects, safety check, markers and clips.
+- **Customize shortcuts** (Help menu, also from the Keyboard shortcuts window): any command, tool, power key or Hold gets another key or none; reset one or all to the defaults; duplicates shown. PANIC stays on Esc.
+- **Interactive tour** on the first start (Help → Interactive tour… to repeat) and **Help → Open demo project**.
+- **Interface languages**: View → Language, and on the first page of the tour at the first start (with **Restart in this language**) — Russian, German, Spanish, Chinese, Japanese or English (System follows Windows); applied at the next start. `tools/i18n_extract.py` reports coverage and missing strings.
+- **Generator plugins** (Tools → Plugins…): your own generators as Python files in `%APPDATA%\StimStudio\generators`, with the same controls, presets, variations and automation as the built-in ones. Plugins are off by default. Each file must be trusted (its sha256 is remembered, and a changed file must be trusted again). A broken file or a failing `render` can't take the program down: it is reported and plays silence. **Create example** writes a commented template.
+- Projects store the rendered pulses of plugin clips, so they play where the plugin is missing. Such clips show "Missing generator: …" and are kept unchanged when saved. Presets of plugin generators play from their cache.
+- **Community projects** (File → Community projects…, on by default): ready-made projects for the open video from a public GitHub list.
+  - The video is matched on this computer by a fingerprint (size + three 1 MiB chunks), or by the same duration and file name or size.
+  - Download & open checks the package's sha256, unpacks it next to the video, points it at your file and starts at power 0.
+  - **Publish to community…** packs the project without video and audio files (and without local folder names) and opens a pre-filled GitHub issue.
+  - The template of the community repository (rules, index, checks, rating workflow) is in `tools/community_repo/`.
+- `tools/make_screenshots.py` renders the README screenshots and GIFs off screen from a demo project (temporary settings, never the real desktop).
+
+### Changed
+- Clip effect automation runs in the clip's source time (it used to be timeline time, so a moved clip lost its curve).
+- README states the current version (it still said 1.0.0).
+- README: a sentence in the screen-check note was printed twice.
+- README: new screenshots and GIFs (a playing project at the top, the main window, video, generators, variations, plugins, community projects, the tour), a download link to the Windows program and a *New in 1.2* list. `docs/1.JPG` and `docs/3.JPG` are replaced by `docs/stimstudio-*.png/gif`.
+- Presets (`.parthwl`) store WAV-import file paths relative to the preset, with the absolute path as a fallback, so a preset folder can be moved with its sounds.
+
+### Fixed
+- Customize shortcuts, and every other list or table with striped rows: the stripes and column headers were nearly white in the dark theme. The current key also showed in brighter white than the rest of the row.
+
 ## [1.1.0] — 2026-11-27
 
 ### Added

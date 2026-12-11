@@ -56,6 +56,7 @@ class Timer(ActivityComponent):
         self.duration = 0.0
         self.remaining_time = 0.0
         self.state = Timer.INITIAL
+        self._held = False
 
     @property
     def elapsed_time(self):
@@ -80,8 +81,12 @@ class Timer(ActivityComponent):
         if self.state != Timer.RUNNING:
             return
         self.remaining_time -= delta_time
+        self._held = False
         while self.remaining_time <= 0.0:
             self._on_trigger()
+            if self._held:                  # the trigger asked to keep running
+                self._held = False
+                continue
             if not self.repeating:
                 self.remaining_time = 0.0
                 self.state = Timer.FINISHED
@@ -96,6 +101,15 @@ class Timer(ActivityComponent):
         self.duration = self._next_duration()
         self.remaining_time = self.duration
         self.state = Timer.RUNNING
+
+    def hold(self, seconds):
+        """Keep the timer running *seconds* longer (also from its own trigger:
+        then it neither finishes nor repeats). Not part of Howl: StimStudio
+        uses it to stretch an activity stage."""
+        self.duration += seconds
+        self.remaining_time += seconds
+        self.state = Timer.RUNNING
+        self._held = True
 
     def pause(self):
         self.state = Timer.PAUSED
@@ -215,6 +229,11 @@ class WaveManager(ActivityComponent):
         return mu.clamp(safe_base * self._amp_jitter.get_interpolated_factor(self._current_time), 0.0, 1.0)
 
     @property
+    def time(self):
+        """Wave time in cycles (the integer part counts finished cycles)."""
+        return self._current_time
+
+    @property
     def current_speed(self):
         return self.base_speed.value * self._speed_jitter.get_interpolated_factor(self._current_time)
 
@@ -265,6 +284,13 @@ class WaveManager(ActivityComponent):
     def stop_after_iterations(self, iterations, callback):
         self._stop_target_cycle = math.floor(self._current_time + iterations)
         self._stop_callback = callback
+
+    def cancel_stop(self):
+        """Forget a pending (or reached) stop and keep cycling. Not part of
+        Howl: StimStudio uses it to stretch an activity stage."""
+        self._stop_target_cycle = None
+        self._stop_callback = None
+        self._is_stopped = False
 
     def restart(self):
         self._stop_target_cycle = None

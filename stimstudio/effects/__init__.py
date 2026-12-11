@@ -8,6 +8,7 @@ from .registry import (
     get_effect,
     list_effects,
     register_effect,
+    shift_automation,
 )
 from . import builtin  # noqa: F401  (registers effects)
 from .builtin import LEGACY_EFFECTS
@@ -25,4 +26,5 @@ __all__ = [
     "get_effect",
     "list_effects",
     "register_effect",
+    "shift_automation",
 ]

@@ -28,6 +28,11 @@ def _triphase_audio(main_window):
     return TriphaseAudioWindow(main_window)
 
 
+def _session_log(main_window):
+    from ..session_log import SessionLogWindow
+    return SessionLogWindow(main_window)
+
+
 TOOLS: tuple[ToolInfo, ...] = (
     ToolInfo("color_rhythm", "&Color rhythm from video…",
              "How much of a region chosen colours fill → a clip (then: Beat marks from peaks)",
@@ -36,6 +41,9 @@ TOOLS: tuple[ToolInfo, ...] = (
              "A phase-coded three-phase stereo file → an A/B amplitude + frequency clip "
              "(or a triphase clip)",
              _triphase_audio),
+    ToolInfo("session_log", "&Session log…",
+             "What was played, when, for how long and at what power; notes per session",
+             _session_log),
 )
 
 

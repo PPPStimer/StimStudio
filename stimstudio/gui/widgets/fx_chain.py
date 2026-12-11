@@ -1,8 +1,10 @@
 """Effect chain editor for a clip, a track or the master bus.
 
 Each effect is a card: on/off, channel A/B switches, move up/down, remove, its
-parameters, and (on tracks) automation toggles for automatable parameters —
-an automated parameter gets its own lane under the track in the song editor.
+parameters, and automation toggles for automatable parameters. On a track an
+automated parameter gets its own lane under the track in the song editor; on a
+clip or the master it gets an envelope strip inside the card (clip curves run
+in the clip's source time, the master's in timeline time).
 Every edit replaces the target's effect list through one undoable command;
 consecutive edits of the same parameter merge into one undo step.
 """
@@ -18,6 +20,7 @@ from PyQt6.QtWidgets import (QCheckBox, QFrame, QHBoxLayout, QLabel, QMenu, QScr
 
 from ...effects import get_effect, list_effects
 from .. import theme
+from .auto_strip import AutomationStrip
 from .param_form import ParamForm
 
 CATEGORY_TITLES = (("amplitude", "Amplitude"), ("frequency", "Frequency"),
@@ -84,15 +87,56 @@ class EffectCard(QFrame):
             lbl = QLabel("Automate:")
             lbl.setStyleSheet(f"color: {theme.TEXT_DIM};")
             row.addWidget(lbl)
+            tip = {"track": "Draw this parameter over time in a lane under the track",
+                   "clip": "Draw this parameter over the clip in a strip below "
+                           "(the curve moves with the clip)",
+                   "master": "Draw this parameter over the timeline in a strip below "
+                             "(it follows the song editor's view)"}[chain.kind]
             for key in self.definition.automatable:
-                b = _tool(self.definition.spec(key).label, "Draw this parameter over time in "
-                          "a lane under the track", True, "auto")
+                b = _tool(self.definition.spec(key).label, tip, True, "auto")
                 b.toggled.connect(lambda on, k=key: chain.set_automation(index, k, on))
                 row.addWidget(b)
                 self.auto_buttons[key] = b
             row.addStretch(1)
             lay.addLayout(row)
+        self.strips: dict[str, AutomationStrip] = {}
+        self.strip_box = QVBoxLayout()
+        self.strip_box.setSpacing(3)
+        lay.addLayout(self.strip_box)
         self.sync(eff)
+
+    def _sync_strips(self, automation: dict) -> None:
+        """Clip / master cards: one envelope strip per automated parameter."""
+        if self.chain.kind == "track" or self.definition is None:
+            return
+        keys = [k for k in self.definition.automatable if k in automation]
+        for key in [k for k in self.strips if k not in keys]:
+            strip = self.strips.pop(key)
+            for w in (strip.label, strip):
+                self.strip_box.removeWidget(w)
+                w.deleteLater()
+        for key in keys:
+            strip = self.strips.get(key)
+            if strip is None:
+                spec = self.definition.spec(key)
+                strip = AutomationStrip()
+                strip.label = QLabel(f"{spec.label} over "
+                                     + ("the clip" if self.chain.kind == "clip" else "time"))
+                strip.label.setStyleSheet(f"color: {theme.TEXT_DIM};")
+                strip.value_text = lambda v, k=key: self._value_text(k, v)
+                strip.committed.connect(lambda pts, k=key: self.chain.set_auto_points(
+                    self.index, k, pts))
+                strip.interpChanged.connect(lambda it, k=key: self.chain.set_auto_interp(
+                    self.index, k, it))
+                self.strip_box.addWidget(strip.label)
+                self.strip_box.addWidget(strip)
+                self.strips[key] = strip
+            env = automation[key]
+            strip.set_envelope(env.get("points", []), env.get("interp", "linear"))
+        self.chain.place_strips(self)
+
+    def _value_text(self, key: str, unit: float) -> str:
+        return f"{self.definition.spec(key).label} {self.definition.from_unit(key, unit):.3g}"
 
     def sync(self, eff: dict) -> None:
         widgets = (self.enabled, self.ch_a, self.ch_b, *self.auto_buttons.values())
@@ -112,6 +156,7 @@ class EffectCard(QFrame):
             self.form.set_specs(self.definition.params, values)
             for key in self.definition.automatable:
                 self.form.set_enabled(key, key not in automation)
+        self._sync_strips(automation)
 
     def _channels_changed(self) -> None:
         chs = [c for c, b in (("A", self.ch_a), ("B", self.ch_b)) if b.isChecked()]
@@ -132,9 +177,14 @@ class FxChainEditor(QScrollArea):
         self.doc = doc
         self.kind = kind
         self.target_id: str | None = None
-        self.allow_automation = kind == "track"
+        self.allow_automation = True
         self.cards: list[EffectCard] = []
         self._sig: tuple | None = None
+        #: master strips follow this time window (the song editor's view)
+        self.view_range: tuple[float, float] | None = None
+        #: snap(t) on the timeline, set by the main window (song editor grid)
+        self.snap = None
+        self.playhead: float | None = None
         self.setWidgetResizable(True)
         body = QWidget()
         self.setWidget(body)
@@ -259,6 +309,66 @@ class FxChainEditor(QScrollArea):
         if on and self.kind == "track":
             self.automationAdded.emit(self.target_id)
 
+    def _set_env(self, index: int, key: str, field: str, value, text: str) -> None:
+        def fn(eff):
+            env = (eff.get("automation") or {}).get(key)
+            if env is not None:
+                env[field] = value
+        self.edit(index, fn, text)
+
+    def set_auto_points(self, index: int, key: str, points) -> None:
+        pts = [[round(float(t), 4), round(float(v), 4)] for t, v in points]
+        self._set_env(index, key, "points", pts, "Edit automation")
+
+    def set_auto_interp(self, index: int, key: str, interp: str) -> None:
+        self._set_env(index, key, "interp", interp, "Automation curve")
+
+    # ── strips (clip / master automation) ───────────────────────────────────
+    def _clip(self):
+        if self.kind != "clip" or not self.target_id:
+            return None
+        found = self.doc.project.find_clip(self.target_id)
+        return found[1] if found else None
+
+    def strip_window(self) -> tuple[float, float]:
+        """Time window of the strips: the clip's source span, or the master's view."""
+        clip = self._clip()
+        if self.kind == "clip":
+            if clip is None:
+                return 0.0, 1.0
+            return clip.trim_s, clip.trim_s + max(0.025, clip.source_len_s)
+        if self.view_range is not None:
+            return self.view_range
+        return 0.0, max(1.0, self.doc.project.duration_s())
+
+    def place_strips(self, card: EffectCard | None = None) -> None:
+        """Window, timeline mapping, snap and playhead of the envelope strips."""
+        clip = self._clip()
+        shift = (clip.start_s - clip.trim_s) if clip is not None else 0.0
+        window = self.strip_window()
+        if clip is not None and clip.stretch != 1.0:
+            playhead = None if self.playhead is None else clip.source_time(self.playhead)
+            to_timeline = clip.timeline_time
+        else:
+            playhead = None if self.playhead is None else self.playhead - shift
+            to_timeline = None
+        for c in ([card] if card is not None else self.cards):
+            for strip in c.strips.values():
+                strip.to_timeline = to_timeline or (lambda t, d=shift: t + d)
+                strip.snap = self.snap
+                strip.set_window(*window)
+                strip.set_playhead(playhead)
+
+    def set_view_range(self, t0: float, t1: float) -> None:
+        self.view_range = (t0, t1)
+        if self.kind == "master":
+            self.place_strips()
+
+    def set_playhead(self, t: float | None) -> None:
+        self.playhead = t
+        if any(c.strips for c in self.cards):
+            self.place_strips()
+
     # ── view ────────────────────────────────────────────────────────────────
     def refresh(self) -> None:
         effects = self.effects()
@@ -277,6 +387,7 @@ class FxChainEditor(QScrollArea):
         else:
             for card, eff in zip(self.cards, effects):
                 card.sync(eff)
+            self.place_strips()
         self.empty.setVisible(not effects)
 
     def _rebuild(self, effects) -> None:

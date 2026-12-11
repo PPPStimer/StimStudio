@@ -44,7 +44,16 @@ AXIS_LABELS: dict[str, str] = {
     "amp_b": "Amp B",
     "freq_a": "Freq A",
     "freq_b": "Freq B",
+    # restim three-phase axes (also written by io/funscript_export.py)
+    "alpha": "alpha (restim position)",
+    "beta": "beta (restim position)",
+    "volume": "volume (restim)",
+    "pulse_frequency": "pulse_frequency (restim)",
+    "frequency": "frequency (restim carrier)",
 }
+
+#: restim three-phase axis ids; alpha + beta make a funscript set a restim position
+RESTIM_AXES = ("alpha", "beta", "volume", "pulse_frequency", "frequency")
 
 #: Axis ids written by StimStudio, in pulse-column order.
 STIM_AXES = ("amp_a", "amp_b", "freq_a", "freq_b")
@@ -296,13 +305,58 @@ class ChannelMap:
     out_max: float = 1.0
 
 
-def auto_mapping(axes: list[FunscriptAxis]) -> list[ChannelMap]:
+def is_restim_set(axes: list[FunscriptAxis]) -> bool:
+    """Do the axes hold a restim three-phase position (alpha and beta)?"""
+    ids = {ax.axis_id.lower() for ax in axes}
+    return {"alpha", "beta"} <= ids
+
+
+def has_stim_axes(axes: list[FunscriptAxis]) -> bool:
+    return any(ax.axis_id.lower() in STIM_AXES for ax in axes)
+
+
+def restim_mapping(axes: list[FunscriptAxis]) -> list[ChannelMap]:
+    """restim axes → the columns of a triphase track (volume, X, Y, freq).
+
+    restim's alpha points to the neutral electrode N and beta to L; in
+    StimStudio's model N is at the bottom and L on the left, so X = −beta and
+    Y = −alpha: both inverted. Without a volume axis the volume is 1, without a
+    frequency axis (pulse_frequency, else frequency) the lane sits at 0.5."""
+    ids = [ax.axis_id.lower() for ax in axes]
+
+    def pick(*names):
+        return next((ids.index(n) for n in names if n in ids), None)
+
+    vol = pick("volume")
+    freq = pick("pulse_frequency", "frequency")
+    return [ChannelMap(axis=vol) if vol is not None else ChannelMap(axis=None, out_min=1.0),
+            ChannelMap(axis=pick("beta"), invert=True),
+            ChannelMap(axis=pick("alpha"), invert=True),
+            ChannelMap(axis=freq) if freq is not None else ChannelMap(axis=None, out_min=0.5)]
+
+
+def restim_siblings(path) -> list[Path]:
+    """For ``name.alpha.funscript`` (any restim axis): the files of the same set
+    that exist next to it, the given one included."""
+    p = Path(path)
+    stem = p.name[: -len(".funscript")] if p.name.lower().endswith(".funscript") else p.stem
+    base, _, axis = stem.rpartition(".")
+    if not base or axis.lower() not in RESTIM_AXES:
+        return [p]
+    out = [p.with_name(f"{base}.{a}.funscript") for a in RESTIM_AXES]
+    return [q for q in out if q.is_file()]
+
+
+def auto_mapping(axes: list[FunscriptAxis], track_kind: str = "standard") -> list[ChannelMap]:
     """HWL Viewer's default: axis 0 → both amplitudes (or 0 / 1 when there are two),
     axes 2 / 3 → frequencies; frequency columns without an axis sit at 0.5.
 
     Files exported by StimStudio (axis ids ``amp_a`` … ``freq_b``) go back onto
-    their own lanes."""
+    their own lanes; a restim set (alpha, beta …) goes onto a triphase track's
+    lanes (see :func:`restim_mapping`)."""
     ids = [ax.axis_id.lower() for ax in axes]
+    if track_kind == "triphase" and is_restim_set(axes):
+        return restim_mapping(axes)
     if any(i in STIM_AXES for i in ids):
         out = []
         for col, stim_id in enumerate(STIM_AXES):

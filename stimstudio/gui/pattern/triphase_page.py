@@ -70,10 +70,11 @@ class TriphasePage(QWidget):
     def show_clip(self, clip, rendered: np.ndarray, cal: Calibration) -> None:
         self.clip, self.rendered = clip, rendered
         self.pad.set_calibration(cal)
-        t = clip.trim_s + np.arange(len(rendered)) / FS
+        t = clip.trim_s + np.arange(len(rendered)) / FS / clip.stretch
         for col, curve in enumerate(self.curves):
             curve.setData(t, rendered[:, col], skipFiniteCheck=True)
-        self.plots[0].setXRange(clip.trim_s, clip.trim_s + max(0.1, clip.length_s), padding=0)
+        self.plots[0].setXRange(clip.trim_s, clip.trim_s + max(0.1, clip.source_len_s),
+                                padding=0)
         xy = np.stack([unit_to_xy(rendered[:, 1]), unit_to_xy(rendered[:, 2])], 1) \
             if len(rendered) else None
         self.pad.set_trajectory(xy)
@@ -96,7 +97,7 @@ class TriphasePage(QWidget):
         for line in self._time_lines:
             line.setVisible(inside)
             if inside:
-                line.setPos(clip.trim_s + i / FS)
+                line.setPos(clip.trim_s + i / FS / clip.stretch)
         if inside and not self.pad.editable:
             self._show_index(i)
 

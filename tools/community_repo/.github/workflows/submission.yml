@@ -1,0 +1,60 @@
+# A "submission" issue (opened by StimStudio's Publish to community): validate
+# the attached package and open a pull request that adds it.
+name: Validate submission
+
+on:
+  issues:
+    types: [opened, edited, labeled]
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  validate:
+    # labels in a prefilled issue link apply only for maintainers: the title counts too
+    if: >-
+      contains(github.event.issue.labels.*.name, 'submission') ||
+      startsWith(github.event.issue.title, '[project]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install StimStudio (for the safety check)
+        run: |
+          sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0
+          pip install "git+https://github.com/PPPStimer/StimStudio.git"
+      - name: Check the package
+        id: check
+        env:
+          ISSUE_BODY: ${{ github.event.issue.body }}
+          QT_QPA_PLATFORM: offscreen
+        run: python scripts/process_submission.py
+        continue-on-error: true
+      - name: Comment the result
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let r = {ok: false, errors: ['the check did not run'], notes: []};
+            try { r = JSON.parse(fs.readFileSync('result.json', 'utf8')); } catch (e) {}
+            const lines = [r.ok ? '✅ **The package passed the checks.** A pull request adds it; a moderator reviews it.'
+                                : '❌ **The package did not pass.** Fix it and edit this issue to check again.'];
+            if (r.errors && r.errors.length) lines.push('', '**Errors**', ...r.errors.map(e => '- ' + e));
+            if (r.notes && r.notes.length) lines.push('', '```', ...r.notes, '```');
+            await github.rest.issues.createComment({...context.repo,
+              issue_number: context.issue.number, body: lines.join('\n')});
+      - name: Open the pull request
+        if: steps.check.outcome == 'success'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          add-paths: |
+            index.csv
+            projects/*.stimzip
+          branch: submission-${{ github.event.issue.number }}
+          title: "Add project from #${{ github.event.issue.number }}: ${{ github.event.issue.title }}"
+          body: "Closes #${{ github.event.issue.number }}. Checked by the Validate submission workflow."
+          commit-message: "Add community project (#${{ github.event.issue.number }})"

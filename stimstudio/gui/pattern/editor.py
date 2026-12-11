@@ -208,7 +208,7 @@ class PatternEditor(QWidget):
         if type_id in ("draw", "steps"):
             ed = self.draw_editor if type_id == "draw" else self.step_editor
             ed.load(src.params)
-            ed.set_span(clip.trim_s, clip.length_s)
+            ed.set_span(clip.trim_s, clip.source_len_s, clip.stretch)
             ed.set_rendered(rendered)
             self.stack.setCurrentWidget(ed)
         else:

@@ -36,6 +36,19 @@ class AudioSettings:
 class FunscriptSettings:
     layout: str = "separate"          # "separate" (4 files) | "single" (one multi-axis file)
     tolerance: float = 1.0            # simplification, in position units (0..100)
+    #: triphase tracks → restim axes (alpha, beta, volume + this frequency axis)
+    triphase: bool = True
+    tri_freq_axis: str | None = "pulse_frequency"   # "pulse_frequency" | "frequency" | None
+
+    def tri_axes(self, has_triphase: bool) -> tuple[str, ...]:
+        from ..io.funscript_export import tri_axis_ids
+        return tri_axis_ids(self.tri_freq_axis) if (self.triphase and has_triphase) else ()
+
+
+def has_triphase(project: Project) -> bool:
+    """Does the mix carry triphase data (an audible triphase track)?"""
+    from .render import audible_tracks
+    return any(t.type == "triphase" for t in audible_tracks(project))
 
 
 def slice_range(n: int, start_s: float | None, end_s: float | None) -> tuple[int, int]:
@@ -80,7 +93,9 @@ def write_output(path, project: Project, render: ProjectRender, a: int, b: int,
         from ..io.funscript_export import write_funscripts
         fs = funscript or FunscriptSettings()
         pulses = mix_pulses(render, a, b)
-        write_funscripts(path, pulses, fs.layout, fs.tolerance)
+        tri = render.triphase[a:b] if (fs.triphase and render.triphase is not None) else None
+        write_funscripts(path, pulses, fs.layout, fs.tolerance, triphase=tri,
+                         tri_freq_axis=fs.tri_freq_axis)
         return len(pulses)
     if ext in AUDIO_FORMATS:
         import soundfile as sf
@@ -91,11 +106,15 @@ def write_output(path, project: Project, render: ProjectRender, a: int, b: int,
     raise ValueError(f"unsupported export format: .{ext}")
 
 
-def written_paths(path, fmt: str, funscript: FunscriptSettings | None = None) -> list[Path]:
-    """The files :func:`write_output` produces for *path* (a funscript set may be four)."""
+def written_paths(path, fmt: str, funscript: FunscriptSettings | None = None,
+                  project: Project | None = None) -> list[Path]:
+    """The files :func:`write_output` produces for *path* (a funscript set may be
+    four, or more with triphase tracks in *project*)."""
     if fmt == FUNSCRIPT_FORMAT:
         from ..io.funscript_export import output_paths
-        return output_paths(path, (funscript or FunscriptSettings()).layout)
+        fs = funscript or FunscriptSettings()
+        tri = fs.tri_axes(project is not None and has_triphase(project))
+        return output_paths(path, fs.layout, tri)
     return [Path(path)]
 
 
@@ -143,7 +162,8 @@ def export_stems(project: Project, folder, base: str, fmt: str = HWL_FORMAT,
         render = render_project(stem_project(project, track.id), cache)
         a, b = slice_range(render.n, start_s, end_s)
         write_output(path, project, render, a, b, audio, funscript)
-        written.extend(written_paths(path, fmt, funscript))
+        written.extend(written_paths(path, fmt, funscript,
+                                     stem_project(project, track.id)))
     return written
 
 

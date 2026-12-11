@@ -53,7 +53,7 @@ class FunscriptImportDialog(QDialog):
         for c, h in enumerate(("Column", "Source axis", "Value", "Invert", "Min", "Max")):
             grid.addWidget(QLabel(f"<b>{h}</b>"), 0, c)
         self.rows = []
-        defaults = auto_mapping(self.axes)
+        defaults = auto_mapping(self.axes, track_kind)
         for r, (name, d) in enumerate(zip(targets, defaults), start=1):
             src = QComboBox()
             src.addItem("— constant (Min) —", None)
@@ -64,6 +64,7 @@ class FunscriptImportDialog(QDialog):
             value.addItem("position", VALUE_POSITION)
             value.addItem("speed", VALUE_SPEED)
             inv = QCheckBox()
+            inv.setChecked(d.invert)
             lo, hi = QDoubleSpinBox(), QDoubleSpinBox()
             for s, v in ((lo, d.out_min), (hi, d.out_max)):
                 s.setRange(0.0, 1.0)

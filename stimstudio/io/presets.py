@@ -37,7 +37,7 @@ def save_preset(clip: Clip, path, cache: RenderCache | None = None, bpm: float =
     if path.suffix.lower() != EXTENSION:
         path = path.with_suffix(EXTENSION)
     path.parent.mkdir(parents=True, exist_ok=True)
-    rendered = render_source(clip.source, n_pulses(clip.length_s), n_pulses(clip.trim_s),
+    rendered = render_source(clip.source, n_pulses(clip.source_len_s), n_pulses(clip.trim_s),
                              cache, bpm, domain)
     part = clip_to_part(clip, rendered)
     part["name"] = clip.name or path.stem

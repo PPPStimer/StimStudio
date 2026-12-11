@@ -1,0 +1,83 @@
+name: Release
+
+# A pushed version tag (v1.2.0) builds the Windows program and puts it on the
+# release page: StimStudio-<version>-win64.zip and SHA256SUMS. The release is
+# created with the notes from CHANGELOG.md if it doesn't exist yet; if it does,
+# the files are added to it (replacing earlier ones). To rebuild an existing
+# release: Actions -> Release -> Run workflow, with its tag.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build, e.g. v1.2.0"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+      # the self-test needs no visible window on the build machine
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Version and release notes
+        shell: python
+        run: |
+          import os, re, sys
+          tag = os.environ["TAG"]
+          init = open("stimstudio/__init__.py", encoding="utf-8").read()
+          ver = re.search(r'__version__\s*=\s*"([^"]+)"', init).group(1)
+          if tag != f"v{ver}":
+              sys.exit(f"tag {tag} doesn't match __version__ {ver}")
+          lines = open("CHANGELOG.md", encoding="utf-8").read().splitlines()
+          start = next((i for i, l in enumerate(lines) if l.startswith(f"## [{ver}]")), None)
+          if start is None:
+              sys.exit(f"CHANGELOG.md has no '## [{ver}]' section")
+          end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## [")),
+                     len(lines))
+          notes = "\n".join(lines[start + 1:end]).strip() + "\n"
+          open("release-notes.md", "w", encoding="utf-8").write(notes)
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"VER={ver}\n")
+
+      - name: Build and self-test the Windows program
+        run: python tools/build_exe.py
+
+      - name: Release page
+        shell: pwsh
+        run: |
+          $assets = @("dist/StimStudio-$env:VER-win64.zip", "dist/SHA256SUMS")
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            gh release create $env:TAG @assets --title "StimStudio $env:VER" --notes-file release-notes.md --verify-tag
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Self-test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: selftest-${{ env.TAG }}
+          path: build/selftest.txt
+          if-no-files-found: ignore

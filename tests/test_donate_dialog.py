@@ -319,3 +319,91 @@ def test_finished_lookups_leave_nothing_behind(window, server, qapp):
     flush_deletes(qapp)
     assert window.findChild(dd.DonateDialog) is None
     assert window.findChild(dd._LookupBridge) is None
+
+
+# ── new version on GitHub ───────────────────────────────────────────────────
+def release(tag, **kw):
+    return json.dumps({"tag_name": tag, "name": f"StimStudio {tag}",
+                       "html_url": f"https://github.com/{dd.GITHUB_REPO}/releases/tag/{tag}",
+                       "draft": False, "prerelease": False, **kw})
+
+
+def banner(dialog):
+    return next((b for b in dialog.findChildren(QPushButton)
+                 if b.objectName() == "updateDownload"), None)
+
+
+def test_parse_version():
+    assert dd.parse_version("v1.2.3") == (1, 2, 3)
+    assert dd.parse_version("1.2.0") == dd.parse_version("V1.2") == (1, 2)
+    assert dd.parse_version("1.10.0") > dd.parse_version("1.9.9")
+    assert dd.parse_version("2.0.0-beta") == (2,)
+    assert dd.parse_version("latest") is None and dd.parse_version(None) is None
+
+
+@pytest.mark.parametrize("answer, newer", [
+    (release("v9.0.0"), True),
+    (release("v0.0.1"), False),
+    (release("v9.0.0", prerelease=True), False),
+    (release("v9.0.0", draft=True), False),
+    ("not json", False),
+    (json.dumps({"message": "API rate limit exceeded"}), False),
+    (None, False),
+])
+def test_check_update(server, answer, newer):
+    if answer is not None:
+        server[dd.LATEST_RELEASE_API] = answer
+    update = dd._check_update("1.1.1")
+    assert (update is not None) == newer
+    if newer:
+        assert update["version"] == "9.0.0" and update["current"] == "1.1.1"
+        assert update["url"].endswith("/releases/tag/v9.0.0")
+
+
+def test_check_update_uses_the_running_version(server):
+    from stimstudio import __version__
+    server[dd.LATEST_RELEASE_API] = release("v" + __version__)
+    assert dd._check_update() is None
+
+
+def test_check_update_only_opens_github_links(server):
+    server[dd.LATEST_RELEASE_API] = release("v9.0.0", html_url="https://evil.example/")
+    assert dd._check_update("1.0.0")["url"] == dd.RELEASES_URL
+
+
+def test_donate_window_shows_a_newer_version(window, server, monkeypatch):
+    server[dd.LATEST_RELEASE_API] = release("v99.0.0")
+    opened = []
+    monkeypatch.setattr(dd.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    dialog = startup(window)
+    assert isinstance(dialog, dd.DonateDialog)
+    btn = banner(dialog)
+    assert btn is not None
+    btn.click()
+    assert opened == [f"https://github.com/{dd.GITHUB_REPO}/releases/tag/v99.0.0"]
+    assert shown_dialog(window) is dialog                  # Download keeps the window
+
+
+def test_no_banner_when_up_to_date(window, server):
+    from stimstudio import __version__
+    server[dd.LATEST_RELEASE_API] = release(__version__)
+    assert banner(startup(window)) is None
+
+
+def test_hero_with_an_update_waits_to_be_read(window, server, qapp, monkeypatch):
+    monkeypatch.setattr(dd, "HERO_CLOSE_MS", 20)
+    server[dd.LATEST_RELEASE_API] = release("v99.0.0")
+    dd.save_nickname("testuser2", True)
+    dialog = startup(window)
+    assert isinstance(dialog, dd.HeroDialog) and banner(dialog) is not None
+    QTest.qWait(80)
+    assert shown_dialog(window) is dialog
+    dialog.close()
+
+
+def test_help_menu_shows_a_newer_version(window, server, qapp):
+    server[dd.LATEST_RELEASE_API] = release("v99.0.0")
+    bridge = dd._LookupBridge(window, requested=True)
+    dd._look_up_donate(bridge)
+    dialog = shown_dialog(window)
+    assert isinstance(dialog, dd.DonateDialog) and banner(dialog) is not None

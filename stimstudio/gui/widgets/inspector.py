@@ -12,8 +12,11 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFormLayout, 
 
 from ...core.model import (AudioFileSource, BeatMarksSource, GeneratorSource, PatternSource,
                            VideoFileSource)
+from ...core.model import STRETCH_MAX, STRETCH_MIN, stretchable
 from ...core.pulse import FS
+from ...core.stages import enable_stage_edit, free_params, is_stage_edited
 from ...generators import get_generator, list_generators
+from ...i18n import tr
 from .. import theme
 from .param_form import ParamForm
 
@@ -35,6 +38,7 @@ class ClipInspector(QScrollArea):
         super().__init__(parent)
         self.doc = doc
         self.clip_id: str | None = None
+        self._stage_msg = ""
         self.setWidgetResizable(True)
         body = QWidget()
         self.setWidget(body)
@@ -55,11 +59,17 @@ class ClipInspector(QScrollArea):
         self.start = _spin(0, 36000, 0.25)
         self.length = _spin(0.1, 36000, 0.25)
         self.trim = _spin(0, 36000, 0.25)
+        self.stretch = _spin(STRETCH_MIN * 100, STRETCH_MAX * 100, 5, 1, " %")
+        self.stretch.setToolTip("Time stretch: 200 % plays the same content twice as long "
+                                "(slower), 50 % twice as fast; frequencies stay. Also: "
+                                "Ctrl+drag the clip's right edge. Generator and pulse clips.")
+        self.stretch.valueChanged.connect(self._set_stretch)
         self.fade_in = _spin(0, 3600, 0.1)
         self.fade_out = _spin(0, 3600, 0.1)
         self.gain = _spin(0, 4, 0.05, 2, "")
         self.muted = QCheckBox("Muted")
         for label, w in (("Name", self.name), ("Start", self.start), ("Length", self.length),
+                         ("Stretch", self.stretch),
                          ("Trim start", self.trim), ("Fade in", self.fade_in),
                          ("Fade out", self.fade_out), ("Gain", self.gain), ("", self.muted)):
             f.addRow(label, w)
@@ -92,11 +102,23 @@ class ClipInspector(QScrollArea):
         self.seed_label = QLabel("Seed")
         top.addRow(self.seed_label, seed_row)
         sv.addLayout(top)
+        self.stage_edit = QCheckBox("Edit stage lengths")
+        self.stage_edit.setToolTip(
+            "Fix the activity's stages to set lengths. Drag the stage borders on the slider "
+            "strip under the graph in the Pattern editor (Shift: move the later stages too). "
+            "A longer stage keeps going, a shorter one ends early.")
+        self.stage_edit.toggled.connect(self._stage_edit_toggled)
+        self.stage_hint = QLabel()
+        self.stage_hint.setWordWrap(True)
+        self.stage_hint.setStyleSheet(f"color: {theme.TEXT_DIM};")
+        sv.addWidget(self.stage_edit)
+        sv.addWidget(self.stage_hint)
         self.params = ParamForm()
         self.params.paramChanged.connect(self._param_changed)
         sv.addWidget(self.params)
-        self.no_params = QLabel("Draw the curves in the Pattern editor (bottom panel; "
+        self._no_params_text = ("Draw the curves in the Pattern editor (bottom panel; "
                                 "double-click the clip to open it).")
+        self.no_params = QLabel(self._no_params_text)
         self.no_params.setWordWrap(True)
         self.no_params.setStyleSheet(f"color: {theme.TEXT_DIM}; font-style: italic;")
         sv.addWidget(self.no_params)
@@ -187,8 +209,9 @@ class ClipInspector(QScrollArea):
             self.video_box.setVisible(False)
             self.rhythm_box.setVisible(False)
             return
-        widgets = (self.name, self.start, self.length, self.trim, self.fade_in, self.fade_out,
-                   self.gain, self.muted, self.gen_combo, self.seed, self.loop)
+        widgets = (self.name, self.start, self.length, self.stretch, self.trim, self.fade_in,
+                   self.fade_out,
+                   self.gain, self.muted, self.gen_combo, self.seed, self.loop, self.stage_edit)
         for w in widgets:
             w.blockSignals(True)
         if not self.name.hasFocus():
@@ -199,6 +222,9 @@ class ClipInspector(QScrollArea):
             if not w.hasFocus():
                 w.setValue(v)
         self.muted.setChecked(clip.muted)
+        if not self.stretch.hasFocus():
+            self.stretch.setValue(clip.stretch * 100.0)
+        self.stretch.setEnabled(stretchable(clip))
 
         src = clip.source
         is_gen = isinstance(src, GeneratorSource)
@@ -229,21 +255,79 @@ class ClipInspector(QScrollArea):
         if is_gen:
             self._fill_generators(get_generator(src.type_id).domain)
             idx = self.gen_combo.findData(src.type_id)
-            self.gen_combo.setCurrentIndex(idx)
             gen = get_generator(src.type_id)
+            missing = getattr(gen, "missing", False)
+            if idx < 0 and missing:
+                # a plugin the user doesn't have: name it, refill next time
+                self.gen_combo.insertItem(0, tr("Missing generator: {0}").format(src.type_id),
+                                          src.type_id)
+                self._gen_domain = None
+                idx = 0
+            self.gen_combo.setCurrentIndex(idx)
             self.seed.setValue(int(src.seed))
             for w in (self.seed_label, self.seed, self.reseed):
                 w.setVisible(gen.stochastic)
+            self._show_stage_edit(clip, gen)
             specs = gen.param_specs()
             self.params.set_specs(specs, gen.merged_params(src.params))
             self.params.setVisible(bool(specs))
             self.no_params.setVisible(not specs)
+            if missing:
+                plugin = (src.plugin or {}).get("file", "")
+                self.no_params.setText(tr(
+                    "This generator isn't installed (a plugin{0}). The clip plays the "
+                    "render saved with the project, or silence; install the plugin to "
+                    "edit it.").format(f" — {plugin}" if plugin else ""))
+            else:
+                self.no_params.setText(tr(self._no_params_text))
         elif not (is_audio or is_video or is_rhythm):
             self.origin.setText(src.origin or "—")
             self.data_len.setText(theme.format_time(len(src.data) / FS))
             self.loop.setChecked(src.loop)
         for w in widgets:
             w.blockSignals(False)
+
+    def _show_stage_edit(self, clip, gen) -> None:
+        params = clip.source.params
+        can = gen.supports_stage_edit()
+        manual = bool(params.get("manual"))
+        edited = is_stage_edited(params)
+        self.stage_edit.setVisible(can)
+        self.stage_edit.setEnabled(can and (edited or not manual))
+        self.stage_edit.setChecked(edited)
+        if not can:
+            self.stage_hint.setVisible(False)
+            return
+        if edited:
+            n = len(params.get("stage_lengths") or [])
+            hint = (f"{n} stages fixed. Drag the borders on the strip under the graph in the "
+                    "Pattern editor; Shift moves the later stages too.")
+        elif manual:
+            hint = "Manual control has no stages."
+        else:
+            hint = self._stage_msg
+        self._stage_msg = ""
+        self.stage_hint.setText(hint)
+        self.stage_hint.setVisible(bool(hint))
+
+    def _stage_edit_toggled(self, on: bool) -> None:
+        clip = self._clip()
+        if clip is None or not isinstance(clip.source, GeneratorSource):
+            return
+        src = clip.source.clone()
+        if on:
+            params = enable_stage_edit(src.type_id, src.params, src.seed,
+                                       clip.trim_s + clip.source_len_s)
+            if params is None:
+                self._stage_msg = "No stage border inside the clip: nothing to edit yet."
+                self.refresh()
+                return
+            src.params = params
+            text = "Edit stage lengths"
+        else:
+            src.params = free_params(src.params)
+            text = "Free stage lengths"
+        self.doc.set_clip_attrs(self.clip_id, text=text, source=src)
 
     def _show_rhythm(self, clip) -> None:
         src = clip.source
@@ -276,6 +360,17 @@ class ClipInspector(QScrollArea):
         if self._clip() is None:
             return
         self.doc.set_clip_attrs(self.clip_id, merge_key=attr if merge else None, **{attr: value})
+
+    def _set_stretch(self, pct: float) -> None:
+        """New stretch, same content: the length follows."""
+        clip = self._clip()
+        if clip is None or not stretchable(clip):
+            return
+        k = min(STRETCH_MAX, max(STRETCH_MIN, pct / 100.0))
+        if abs(k - clip.stretch) < 1e-9:
+            return
+        self.doc.set_clip_attrs(self.clip_id, merge_key="stretch", text="Stretch clip",
+                                stretch=k, length_s=clip.source_len_s * k)
 
     def _name_edited(self) -> None:
         clip = self._clip()

@@ -9,6 +9,11 @@ Usage, after the main window is shown:
     from .donate_dialog import show_startup_dialog
     show_startup_dialog(window)
 
+Both windows also say when a newer version is out: the latest release of
+GITHUB_REPO is read from the GitHub API alongside the donation data and
+compared with the running version; a newer one gets a banner with a Download
+button (and the thank-you window then stays open until closed).
+
 Shared drop-in module, with these changes for StimStudio: the windows are
 not modal, so the main window and its PANIC button stay within reach of the mouse;
 the startup window waits for a running output to end; the Help menu loads the data
@@ -19,6 +24,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import threading
 import urllib.request
 from pathlib import Path
@@ -39,6 +45,16 @@ APP_NAME = "StimStudio"   # sent as the User-Agent
 _RAW = "https://raw.githubusercontent.com/PPPStimer/pppstimer.github.io/main/_data/"
 DONATE_URL = _RAW + "donate.yml"
 HEROES_URL = _RAW + "Heroes.csv"
+
+# The app's GitHub repository: its latest release is the newest version
+GITHUB_REPO = "PPPStimer/StimStudio"
+RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases/latest"
+LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+
+
+def _app_version() -> str:
+    from .. import __version__
+    return __version__
 
 # Where the nickname is kept. Apps that use the same
 # folder share the nickname: a donor enters it once for all of them.
@@ -191,6 +207,43 @@ def _load_donate_data() -> dict | None:
     return None if text is None else _parse_donate_yml(text)
 
 
+def parse_version(text) -> tuple[int, ...] | None:
+    """Version text → numbers: "v1.2.3" → (1, 2, 3), "1.2.0-beta" → (1, 2); None if
+    there is no number. Trailing zeros are dropped so 1.2 == 1.2.0."""
+    m = re.match(r"\s*[vV]?(\d+(?:\.\d+)*)", str(text or ""))
+    if not m:
+        return None
+    parts = [int(x) for x in m.group(1).split(".")]
+    while len(parts) > 1 and parts[-1] == 0:
+        parts.pop()
+    return tuple(parts)
+
+
+def _check_update(current: str | None = None) -> dict | None:
+    """The latest GitHub release if it is newer than *current* (the running
+    version): ``{"version", "current", "url", "name"}``; None when up to date,
+    offline or the answer makes no sense."""
+    current = current or _app_version()
+    text = _fetch(LATEST_RELEASE_API)
+    if not text:
+        return None
+    try:
+        release = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(release, dict) or release.get("draft") or release.get("prerelease"):
+        return None
+    tag = str(release.get("tag_name") or "")
+    latest, have = parse_version(tag), parse_version(current)
+    if latest is None or have is None or latest <= have:
+        return None
+    url = str(release.get("html_url") or "")
+    if not url.startswith("https://github.com/"):
+        url = RELEASES_URL
+    return {"version": tag.lstrip("vV").strip(), "current": current, "url": url,
+            "name": str(release.get("name") or "")}
+
+
 def _number(value) -> float:
     try:
         return float(value)
@@ -200,11 +253,36 @@ def _number(value) -> float:
 
 # ---------------------------------------------------------------- dialogs
 
+def _update_banner(update: dict) -> QFrame:
+    """A "version X is available" banner with a Download button (the release page)."""
+    frame = QFrame()
+    frame.setObjectName("updateBanner")
+    frame.setStyleSheet(
+        "QFrame#updateBanner { background: #2d2a1a; border: 1px solid #6b5a12; "
+        "border-radius: 4px; }")
+    row = QHBoxLayout(frame)
+    row.setContentsMargins(10, 6, 6, 6)
+    text = QLabel(f"A new version <b>{update['version']}</b> is available "
+                  f"(you have {update['current']})")
+    text.setWordWrap(True)
+    text.setStyleSheet(f"color: {_ACCENT};")
+    row.addWidget(text, 1)
+    btn = QPushButton("Download")
+    btn.setObjectName("updateDownload")
+    btn.setAutoDefault(False)
+    btn.setToolTip(update["url"])
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(update["url"])))
+    row.addWidget(btn)
+    return frame
+
+
 class HeroDialog(QDialog):
     """Thanks a known donor; closes by itself after HERO_CLOSE_MS."""
 
-    def __init__(self, nickname: str, parent=None):
+    def __init__(self, nickname: str, parent=None, update: dict | None = None):
         super().__init__(parent)
+        self.update_info = update
         self.setStyleSheet(_DIALOG_STYLE)
         self.setWindowTitle("Thank you!")
         self.setMinimumWidth(metrics.cap_to_screen(480, parent))
@@ -237,7 +315,10 @@ class HeroDialog(QDialog):
         btn_layout.addStretch()
         layout.addLayout(btn_layout)
 
-        QTimer.singleShot(HERO_CLOSE_MS, self.accept)
+        if update:
+            layout.insertWidget(0, _update_banner(update))
+        else:   # with news of an update the window waits to be read
+            QTimer.singleShot(HERO_CLOSE_MS, self.accept)
 
 
 class DonateDialog(QDialog):
@@ -246,8 +327,9 @@ class DonateDialog(QDialog):
     # Result of checking an applied nickname: (nickname, True / False / None = list unreachable)
     hero_checked = pyqtSignal(str, object)
 
-    def __init__(self, data: dict, parent=None):
+    def __init__(self, data: dict, parent=None, update: dict | None = None):
         super().__init__(parent)
+        self.update_info = update
         self.hero_checked.connect(self._on_hero_checked)
         self.setStyleSheet(_DIALOG_STYLE)
         self.setWindowTitle(str(data.get("title") or "Support development"))
@@ -261,6 +343,8 @@ class DonateDialog(QDialog):
         lbl_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl_title.setStyleSheet("font-size: 20px; font-weight: bold;")
         layout.addWidget(lbl_title)
+        if update:
+            layout.addWidget(_update_banner(update))
 
         goal = data.get("goal")
         if isinstance(goal, dict):
@@ -437,12 +521,13 @@ class _LookupBridge(QObject):
             QTimer.singleShot(_BUSY_RECHECK_MS, self._show)
             return
         if self._result:
-            kind, payload = self._result
+            kind, payload, *rest = self._result
+            update = rest[0] if rest else None
             if kind == "hero":
-                dialog = HeroDialog(payload, self._window)
+                dialog = HeroDialog(payload, self._window, update)
             else:
                 dialog = (self._window.findChild(DonateDialog)
-                          or DonateDialog(payload, self._window))
+                          or DonateDialog(payload, self._window, update))
             dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
             dialog.show()   # not exec(): see the module docstring
             dialog.raise_()
@@ -469,6 +554,8 @@ def _look_up(bridge: _LookupBridge):
         data = _load_donate_data()
         if data:
             result = ("donate", data)
+    if result is not None:
+        result = (*result, _check_update())
     try:
         bridge.loaded.emit(result)
     except RuntimeError:
@@ -486,7 +573,7 @@ def show_startup_dialog(window: QWidget):
 def _look_up_donate(bridge: _LookupBridge):
     data = _load_donate_data()
     try:
-        bridge.loaded.emit(("donate", data) if data else None)
+        bridge.loaded.emit(("donate", data, _check_update()) if data else None)
     except RuntimeError:
         pass  # the window was closed meanwhile
 

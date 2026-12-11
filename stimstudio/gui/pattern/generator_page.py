@@ -1,9 +1,11 @@
 """Generator clip page: rendered preview plus stage navigation for Howl activities.
 
-Many Howl activities run through internal stages. The page marks the stage
+Many activities run through internal stages. The page marks the stage
 boundaries inside the clip and can snap the clip to one stage (trim + length),
 step to the previous / next stage, and freeze the activity's state at the clip
-into manual-mode parameters.
+into manual-mode parameters. With "Edit stage lengths" on (inspector) a slider
+strip under the graph holds a handle per stage border: dragging one changes the
+lengths of the two stages around it (Shift: the later stages move along).
 """
 
 from __future__ import annotations
@@ -13,11 +15,12 @@ import json
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
 
 from ...core.model import GeneratorSource
 from ...core.pulse import FS
-from ...core.render import manual_params_at, segment_stages
+from ...core.render import manual_params_at
+from ...core.stages import border_limits, is_stage_edited, move_border, stage_plan
 from .. import theme
 from ..widgets.master_preview import TimeAxisItem
 from .curves import Y_TICKS, lane_pen
@@ -90,14 +93,35 @@ class GeneratorPage(QWidget):
                 self.curves.append(p.plot(pen=lane_pen(col, width=1.2)))
             self.plots.append(p)
         self._markers: list[tuple[pg.PlotItem, pg.InfiniteLine]] = []
+        #: marker lines per stage border index (moved along while a handle is dragged)
+        self._marker_at: dict[int, list[pg.InfiniteLine]] = {}
+
+        # stage-length sliders: one handle per stage border (inspector: Edit stage lengths)
+        self.strip = self.plot_widget.addPlot(row=2, col=0)
+        self.strip.setXLink(self.plots[0])
+        self.strip.setYRange(0, 1, padding=0)
+        self.strip.setMouseEnabled(x=False, y=False)
+        self.strip.setMenuEnabled(False)
+        self.strip.hideButtons()
+        self.strip.hideAxis("bottom")
+        self.strip.setLabel("left", "Stages", color=theme.TEXT_DIM, size="8pt")
+        self.strip.getAxis("left").setWidth(44)
+        self.strip.getAxis("left").setTicks([[]])
+        self.strip.getViewBox().setBackgroundColor(pg.mkColor(theme.ACCENT).darker(400))
+        self._strip_h = 34
+        self.plan: list[tuple[float, object]] = []
+        self._handles: list[tuple[int, pg.InfiniteLine]] = []
+        self._drag_guard = False
+        self._show_strip(False)
 
     # ── data ────────────────────────────────────────────────────────────────
     def show_clip(self, clip, rendered: np.ndarray) -> None:
         self.clip = clip
-        t = clip.trim_s + np.arange(len(rendered)) / FS
+        t = clip.trim_s + np.arange(len(rendered)) / FS / clip.stretch
         for col, curve in enumerate(self.curves):
             curve.setData(t, rendered[:, col], skipFiniteCheck=True)
-        self.plots[0].setXRange(clip.trim_s, clip.trim_s + max(clip.length_s, 0.1), padding=0.0)
+        self.plots[0].setXRange(clip.trim_s, clip.trim_s + max(clip.source_len_s, 0.1),
+                                padding=0.0)
         self._update_stages()
 
     def _update_stages(self) -> None:
@@ -109,21 +133,29 @@ class GeneratorPage(QWidget):
         if key != self._stage_key:
             self._stage_key = key
             try:
-                self.stages = segment_stages(src.type_id, src.params, src.seed,
-                                             STAGE_HORIZON) if is_gen else []
+                self.plan = stage_plan(src.type_id, src.params, src.seed,
+                                       STAGE_HORIZON) if is_gen else []
             except Exception:  # noqa: BLE001 — a broken generator must not kill the panel
-                self.stages = []
+                self.plan = []
+            starts = [t for t, _k in self.plan]
+            edges = [*starts, STAGE_HORIZON]
+            self.stages = ([(a, b) for a, b in zip(edges, edges[1:]) if b > a]
+                           if len(starts) > 1 else [])
         for plot, line in self._markers:
             plot.removeItem(line)
         self._markers = []
-        lo, hi = clip.trim_s, clip.trim_s + clip.length_s
+        self._marker_at = {}
+        lo, hi = clip.trim_s, clip.trim_s + clip.source_len_s
         pen = pg.mkPen(theme.ACCENT, width=1.5, style=Qt.PenStyle.DashLine)
-        for a, _b in self.stages[1:]:
+        for index, (a, _b) in enumerate(self.stages[1:], start=1):
             if lo < a < hi:
                 for p in self.plots:
                     m = pg.InfiniteLine(pos=a, angle=90, movable=False, pen=pen)
                     p.addItem(m, ignoreBounds=True)
                     self._markers.append((p, m))
+                    self._marker_at.setdefault(index, []).append(m)
+        self._update_handles(is_gen and is_stage_edited(src.params)
+                             and not src.params.get("manual"), lo, hi)
 
         has_stages = bool(self.stages)
         for w in (self.prev_btn, self.next_btn, self.fit_btn):
@@ -148,6 +180,76 @@ class GeneratorPage(QWidget):
         self.manual_lbl.setText(", ".join(f"{k}={_fmt(v)}" for k, v in self.snapshot.items()
                                           if k != "manual") if can_freeze else "")
 
+    # ── stage-length sliders ────────────────────────────────────────────────
+    def _show_strip(self, on: bool) -> None:
+        self.strip.setVisible(on)
+        h = self._strip_h if on else 0
+        self.strip.setMinimumHeight(h)
+        self.strip.setMaximumHeight(h)
+
+    def _update_handles(self, edited: bool, lo: float, hi: float) -> None:
+        for _i, line in self._handles:
+            self.strip.removeItem(line)
+        self._handles = []
+        self._show_strip(edited)
+        if not edited:
+            return
+        pen = pg.mkPen(theme.ACCENT, width=2)
+        hover = pg.mkPen(theme.TEXT, width=3)
+        for index, (a, _b) in enumerate(self.stages[1:], start=1):
+            if not lo < a < hi:
+                continue
+            line = pg.InfiniteLine(pos=a, angle=90, movable=True, pen=pen, hoverPen=hover)
+            line.addMarker("<|>", position=0.5, size=14)
+            line.setToolTip(f"Border before stage {index + 1}: drag to change the stage "
+                            "lengths; Shift: move the later stages too")
+            line.setCursor(Qt.CursorShape.SizeHorCursor)
+            line.sigDragged.connect(lambda ln, i=index: self._handle_dragged(i, ln))
+            line.sigPositionChangeFinished.connect(lambda ln, i=index: self._handle_released(i, ln))
+            self.strip.addItem(line, ignoreBounds=True)
+            self._handles.append((index, line))
+
+    @staticmethod
+    def _ripple() -> bool:
+        return bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+
+    def _handle_dragged(self, index: int, line: pg.InfiniteLine) -> None:
+        if self._drag_guard or self.clip is None:
+            return
+        params = self.clip.source.params
+        ripple = self._ripple()
+        lo, hi = border_limits(params, self.plan, index, ripple)
+        t = round(min(max(line.value(), lo), hi) * FS) / FS
+        if t != line.value():
+            self._drag_guard = True
+            line.setValue(t)
+            self._drag_guard = False
+        old = self.stages[index][0]
+        delta = t - old
+        for i, lines in self._marker_at.items():
+            if i == index or (ripple and i > index):
+                for m in lines:
+                    m.setValue(self.stages[i][0] + delta)
+            elif i > index:
+                for m in lines:
+                    m.setValue(self.stages[i][0])
+        before = t - self.stages[index - 1][0]
+        text = f"Stage {index}: {before:.2f} s"
+        if not ripple and index < len(self.stages):
+            after = self.stages[index][1] - t
+            text += f"  ·  stage {index + 1}: {after:.2f} s"
+        self.stage_lbl.setText(text)
+
+    def _handle_released(self, index: int, line: pg.InfiniteLine) -> None:
+        clip = self.clip
+        if clip is None or not isinstance(clip.source, GeneratorSource):
+            return
+        if abs(line.value() - self.stages[index][0]) < 0.5 / FS:
+            return
+        src = clip.source.clone()
+        src.params = move_border(src.params, self.plan, index, line.value(), self._ripple())
+        self.editRequested.emit({"source": src}, "Move stage border")
+
     def _stage_index(self, t: float) -> int:
         for i, (a, b) in enumerate(self.stages):
             if a - 1e-6 <= t < b - 1e-6:
@@ -160,9 +262,10 @@ class GeneratorPage(QWidget):
             return
         idx = max(0, min(len(self.stages) - 1, self._stage_index(self.clip.trim_s) + delta))
         a, b = self.stages[idx]
-        self.editRequested.emit({"trim_s": a, "length_s": b - a,
-                                 "fade_in_s": min(self.clip.fade_in_s, b - a),
-                                 "fade_out_s": min(self.clip.fade_out_s, b - a)},
+        span = (b - a) * self.clip.stretch          # timeline length of the stage
+        self.editRequested.emit({"trim_s": a, "length_s": span,
+                                 "fade_in_s": min(self.clip.fade_in_s, span),
+                                 "fade_out_s": min(self.clip.fade_out_s, span)},
                                 f"Clip to stage {idx + 1}")
 
     def _from_start(self) -> None:

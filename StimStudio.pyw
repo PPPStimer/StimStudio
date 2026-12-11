@@ -15,6 +15,10 @@ from pathlib import Path
 # the package next to this file, whatever folder StimStudio is started from
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+if "--selftest" in sys.argv:  # check a build: StimStudio --selftest [REPORT.txt]
+    from stimstudio.selftest import main as selftest
+    sys.exit(selftest(sys.argv))
+
 if sys.stderr is None:  # pythonw: no console to print to
     log_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "StimStudio"
     log_dir.mkdir(parents=True, exist_ok=True)

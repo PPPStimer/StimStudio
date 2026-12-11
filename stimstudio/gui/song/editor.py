@@ -18,7 +18,8 @@ from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import QGraphicsScene, QGridLayout, QLabel, QMenu, QWidget
 
 from ...core.joins import track_layers
-from ...core.model import Clip, Envelope, Lane
+from ...core.model import (STRETCH_MAX, STRETCH_MIN, Clip, Envelope, Lane, regroup,
+                           stretchable)
 from ...core.pulse import LANE_KEYS
 from ...core.pulse import FS
 from .. import commands as cmd
@@ -65,6 +66,8 @@ class SongEditor(QWidget):
     videoRequested = pyqtSignal()                # Replace video…
     videoAnalysisRequested = pyqtSignal(bool, bool)  # motion → stim, scene cuts
     peakMarksRequested = pyqtSignal(str)         # clip id: Beat marks from peaks…
+    variationsRequested = pyqtSignal(str)        # clip id: Variations…
+    convertTrackRequested = pyqtSignal(str)      # track id: standard ↔ triphase
     beatsDropped = pyqtSignal(list, float)       # beat timestamp CSV paths, start (s)
 
     def __init__(self, doc, parent=None):
@@ -437,7 +440,40 @@ class SongEditor(QWidget):
         self.select_clips(list(self.clip_items))
 
     def _on_selection(self) -> None:
+        self.expand_groups()
         self.selectionChanged.emit(self.selected_clip_ids())
+
+    def expand_groups(self) -> None:
+        """A selected clip of a group selects the whole group (not while
+        ``single_select`` is set: Alt+click picks one member)."""
+        if getattr(self, "single_select", False):
+            return
+        selected = self.selected_clip_ids()
+        members = self.doc.group_members(selected)
+        if len(members) == len(selected):
+            return
+        self.scene.blockSignals(True)
+        for cid in members:
+            item = self.clip_items.get(cid)
+            if item is not None:
+                item.setSelected(True)
+        self.scene.blockSignals(False)
+
+    def group_selected(self) -> None:
+        if self.doc.group_clips(self.selected_clip_ids()):
+            self.statusMessage.emit("Grouped: the clips now select and move together")
+
+    def ungroup_selected(self) -> None:
+        n = self.doc.ungroup_clips(self.selected_clip_ids())
+        if n:
+            self.statusMessage.emit(f"Ungrouped {n} clip(s)")
+
+    def selection_grouped(self) -> bool:
+        for cid in self.selected_clip_ids():
+            found = self.project.find_clip(cid)
+            if found and found[1].group:
+                return True
+        return False
 
     def set_current_track(self, track_id: str | None) -> None:
         if track_id != self.current_track_id:
@@ -473,7 +509,9 @@ class SongEditor(QWidget):
             drag.start[it.clip_id] = {"start": clip.start_s, "length": clip.length_s,
                                       "trim": clip.trim_s, "fade_in": clip.fade_in_s,
                                       "fade_out": clip.fade_out_s, "track": track.id,
-                                      "row": self.layout.row(track.id).index}
+                                      "row": self.layout.row(track.id).index,
+                                      "stretch": clip.stretch,
+                                      "stretchable": stretchable(clip)}
             it.dragging = True
         self._drag = drag
 
@@ -518,20 +556,37 @@ class SongEditor(QWidget):
         elif d.zone == "left":
             end = p0["start"] + p0["length"]
             new_start = snap(p0["start"] + dt)
-            new_start = max(new_start, p0["start"] - p0["trim"], 0.0)
+            k = p0["stretch"] or 1.0
+            new_start = max(new_start, p0["start"] - p0["trim"] * k, 0.0)
             new_start = min(new_start, end - MIN_CLIP_S)
             length = end - new_start
             d.primary.set_geometry(new_start, length, self.layout.row(p0["track"]).y, self.pps)
             d.result[d.primary.clip_id] = {"start_s": new_start, "length_s": length,
-                                           "trim_s": p0["trim"] + (new_start - p0["start"])}
+                                           "trim_s": max(0.0, p0["trim"]
+                                                         + (new_start - p0["start"]) / k)}
             self.statusMessage.emit(f"Start {theme.format_time(new_start)}, "
                                     f"length {theme.format_time(length)}")
         elif d.zone == "right":
             new_end = snap(p0["start"] + p0["length"] + dt)
             length = max(MIN_CLIP_S, new_end - p0["start"])
-            d.primary.set_geometry(p0["start"], length, self.layout.row(p0["track"]).y, self.pps)
-            d.result[d.primary.clip_id] = {"length_s": length}
-            self.statusMessage.emit(f"Length {theme.format_time(length)}")
+            if modifiers & Qt.KeyboardModifier.ControlModifier and p0["stretchable"]:
+                # Ctrl: stretch — the same content over the new length
+                src_len = p0["length"] / (p0["stretch"] or 1.0)
+                k = min(STRETCH_MAX, max(STRETCH_MIN, length / src_len))
+                length = src_len * k
+                d.primary.set_geometry(p0["start"], length, self.layout.row(p0["track"]).y,
+                                       self.pps)
+                d.result[d.primary.clip_id] = {
+                    "length_s": length, "stretch": k,
+                    "fade_in_s": min(p0["fade_in"] * k / (p0["stretch"] or 1.0), length),
+                    "fade_out_s": min(p0["fade_out"] * k / (p0["stretch"] or 1.0), length)}
+                self.statusMessage.emit(f"Stretch {k * 100:.0f} %, length "
+                                        f"{theme.format_time(length)}")
+            else:
+                d.primary.set_geometry(p0["start"], length, self.layout.row(p0["track"]).y,
+                                       self.pps)
+                d.result[d.primary.clip_id] = {"length_s": length}
+                self.statusMessage.emit(f"Length {theme.format_time(length)}")
         elif d.zone in ("fade_in", "fade_out"):
             it = d.primary
             if d.zone == "fade_in":
@@ -569,6 +624,7 @@ class SongEditor(QWidget):
                     dup = clip.clone(fresh_id=True)
                     dup.start_s = r["start_s"]
                     items.append((r["track"], dup))
+                regroup(c for _, c in items)
                 self.doc.push(cmd.InsertClips(self.doc, items, "Copy clips"))
                 self.refresh()                       # a dragged video snaps back
                 self.select_clips([c.id for _, c in items])
@@ -586,10 +642,11 @@ class SongEditor(QWidget):
             _track, clip = self.project.find_clip(cid)
             if d.zone in ("left", "right"):
                 length = changes["length_s"]
-                # keep fades inside the new length
-                changes["fade_in_s"] = min(clip.fade_in_s, length)
-                changes["fade_out_s"] = min(clip.fade_out_s, length - changes["fade_in_s"])
-                text = "Resize clip"
+                # keep fades inside the new length (a stretch scaled them already)
+                changes["fade_in_s"] = min(changes.get("fade_in_s", clip.fade_in_s), length)
+                changes["fade_out_s"] = min(changes.get("fade_out_s", clip.fade_out_s),
+                                            length - changes["fade_in_s"])
+                text = "Stretch clip" if "stretch" in changes else "Resize clip"
             else:
                 text = "Change fade"
             self.doc.set_clip_attrs(cid, text=text, **changes)
@@ -931,6 +988,10 @@ class SongEditor(QWidget):
             act("Glue selected clips", self.glue_selected, len(self.selected_clip_ids()) > 1)
             self._rhythm_actions(menu, act, item)
             act("Duplicate", self.duplicate_selected)
+            act("Group clips", self.group_selected, len(self.selected_clip_ids()) > 1)
+            act("Ungroup", self.ungroup_selected, self.selection_grouped())
+            act("Variations…", lambda: self.variationsRequested.emit(item.clip_id),
+                not item.video and not item.audio)
             act("Mute / unmute", self.toggle_mute_selected)
             act("Save as preset…", lambda: self.savePresetRequested.emit(item.clip_id))
             menu.addSeparator()

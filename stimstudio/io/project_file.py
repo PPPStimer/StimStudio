@@ -26,6 +26,8 @@ def save_project(project: Project, path, base_dir=_DEFAULT) -> None:
     path = Path(path)
     if base_dir is _DEFAULT:
         base_dir = path.parent
+    from ..core.render import attach_plugin_fallbacks
+    attach_plugin_fallbacks(project)
     data = store_paths(project.to_dict(), base_dir)
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")

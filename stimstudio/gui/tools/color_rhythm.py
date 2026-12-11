@@ -33,6 +33,7 @@ from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDoubleSpi
                              QLabel, QMessageBox, QPushButton, QSlider, QSpinBox, QTableWidget,
                              QTableWidgetItem, QVBoxLayout)
 
+from ...i18n import tr
 from ...core.pulse import FS
 from ...io import video_colors as vc
 from .. import metrics, theme
@@ -814,7 +815,7 @@ class ColorRhythmWindow(ToolWindow):
                               else Qt.CheckState.Unchecked)
             chk.setData(Qt.ItemDataRole.UserRole, s.bin)
             t.setItem(r, 0, chk)
-            name = QTableWidgetItem(f"{s.hex}  {s.label}")
+            name = QTableWidgetItem(f"{s.hex}  {tr(s.label)}")
             name.setIcon(_swatch(s.rgb))
             name.setData(Qt.ItemDataRole.UserRole, s.bin)
             t.setItem(r, 1, name)

@@ -44,6 +44,55 @@ def configure_opengl() -> None:
                         background=theme.BG, foreground=theme.TEXT)
 
 
+#: Substrings of GL_RENDERER that mean OpenGL is emulated on the CPU
+#: (Mesa llvmpipe/softpipe/swrast, Windows' fallback drivers).
+_SOFTWARE_RENDERERS = ("llvmpipe", "softpipe", "swrast", "software rasterizer",
+                       "microsoft basic render", "gdi generic")
+_renderer: str | None = None
+
+
+def renderer_name() -> str:
+    """The GL_RENDERER string of the default context, or "" when unknown.
+
+    Probed once (needs the QApplication); "" in software mode or on any failure.
+    """
+    global _renderer
+    if _renderer is not None:
+        return _renderer
+    _renderer = ""
+    if not gl_enabled() or QApplication.instance() is None:
+        return _renderer
+    try:
+        from PyQt6.QtGui import QOffscreenSurface, QOpenGLContext
+        from PyQt6.QtOpenGL import QOpenGLVersionFunctionsFactory, QOpenGLVersionProfile
+
+        surface = QOffscreenSurface()
+        surface.setFormat(QSurfaceFormat.defaultFormat())
+        surface.create()
+        ctx = QOpenGLContext()
+        ctx.setFormat(QSurfaceFormat.defaultFormat())
+        if ctx.create() and ctx.makeCurrent(surface):
+            try:
+                # PyQt6 has no QOpenGLContext.functions(); 2.0 is the oldest profile
+                profile = QOpenGLVersionProfile()
+                profile.setVersion(2, 0)
+                funcs = QOpenGLVersionFunctionsFactory.get(profile, ctx)
+                if funcs is not None:
+                    _renderer = str(funcs.glGetString(0x1F01) or "")  # GL_RENDERER
+            finally:
+                ctx.doneCurrent()
+        surface.destroy()
+    except Exception:                                     # noqa: BLE001
+        _renderer = ""
+    return _renderer
+
+
+def cpu_rendered() -> bool:
+    """True when OpenGL is on but runs on the CPU (no usable GPU, e.g. in a VM)."""
+    name = renderer_name().lower()
+    return any(s in name for s in _SOFTWARE_RENDERERS)
+
+
 def attach_gl_viewport(view: QGraphicsView) -> None:
     """Give *view* an OpenGL viewport (no-op in software mode)."""
     view.setRenderHint(QPainter.RenderHint.Antialiasing, True)

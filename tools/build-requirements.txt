@@ -1,0 +1,13 @@
+# Exact versions for the Windows build (tools/build_exe.py installs them in build/venv).
+# Keep this file ASCII. The build leaves out the optional scipy, librosa and OpenCV.
+numpy==2.4.6
+PyQt6==6.11.0
+PyQt6-Qt6==6.11.1
+pyqtgraph==0.14.0
+soundfile==0.14.0
+sounddevice==0.5.5
+opensimplex==0.4.5.1
+soxr==1.1.0
+av==17.0.1
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.8

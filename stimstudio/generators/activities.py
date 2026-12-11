@@ -44,61 +44,132 @@ def _wave(name, points, interp=HERMITE):
 # =====================================================================
 # Base generator that runs an activity simulation
 # =====================================================================
+#: Shortest stage when the stage lengths are edited (s).
+MIN_STAGE_S = 0.5
+#: Pulses over which a forced stage change is smoothed (it may jump mid-cycle).
+DECLICK_PULSES = 6
+
+
+def stage_schedule(params: dict) -> list[float]:
+    """The edited stage lengths (s) in *params* (``stage_lengths``); empty when
+    the stages run free, as in Howl."""
+    raw = params.get("stage_lengths") or []
+    try:
+        return [max(MIN_STAGE_S, float(v)) for v in raw]
+    except (TypeError, ValueError):
+        return []
+
+
+def _stage_seed(seed: int, stage: int) -> int:
+    """RNG seed of an edited stage: a stage's own random draws do not depend on
+    how long the stages before it ran, so moving one border keeps the rest."""
+    return (int(seed) * 1_000_003 + stage * 7_919 + 17) & 0xFFFF_FFFF_FFFF
+
+
 class ActivityGenerator(Generator):
     stochastic = True
     category = "activity"
     activity_cls = None
 
+    @classmethod
+    def supports_stage_edit(cls) -> bool:
+        return bool(cls.activity_cls and cls.activity_cls.supports_stage_edit)
+
     def make_activity(self, params):
         return self.activity_cls(params)
 
-    def render(self, n: int, params: dict, seed: int = 0) -> PulseTrack:
+    def _simulate(self, n: int, params: dict, seed: int):
+        """Step the activity *n* times, yielding ``(activity, forced)`` after each
+        step. With edited stage lengths the activity holds every stage until its
+        border (``stage_hold``) and is pushed on to the next one there."""
         mu.set_rng(seed)
-        activity = self.make_activity(self.merged_params(params))
+        p = self.merged_params(params)
+        activity = self.make_activity(p)
+        lengths = stage_schedule(p) if activity.stages_editable else []
+        kinds = list(p.get("stage_kinds") or [])
+        borders = [round(t * FS) for t in np.cumsum(lengths)]
+        activity.stage_hold = bool(borders)
         activity.initialise()
+        j = 0
+        for i in range(n):
+            activity.run_simulation(0.0 if i == 0 else DT)
+            forced = False
+            while j < len(borders) and i >= borders[j]:
+                j += 1
+                mu.set_rng(_stage_seed(seed, j))
+                activity.stage_hold = j < len(borders)
+                activity.advance_stage(kinds[j] if j < len(kinds) else None)
+                forced = True
+            yield activity, forced
+
+    def render(self, n: int, params: dict, seed: int = 0) -> PulseTrack:
         l_amp = np.empty(n, np.float32)
         r_amp = np.empty(n, np.float32)
         l_freq = np.empty(n, np.float32)
         r_freq = np.empty(n, np.float32)
-        for i in range(n):
-            activity.run_simulation(0.0 if i == 0 else DT)
+        forced_at = []
+        for i, (activity, forced) in enumerate(self._simulate(n, params, seed)):
             p = activity.get_pulse()
             l_amp[i] = p.amp_a
             r_amp[i] = p.amp_b
             l_freq[i] = p.freq_a
             r_freq[i] = p.freq_b
+            if forced and i > 0:
+                forced_at.append(i)
+        for col in (l_amp, r_amp, l_freq, r_freq):
+            for i in forced_at:
+                k = min(DECLICK_PULSES, n - i)
+                w = (np.arange(1, k + 1) / (DECLICK_PULSES + 1)).astype(np.float32)
+                col[i:i + k] = col[i - 1] * (1.0 - w) + col[i:i + k] * w
         return PulseTrack(l_amp, r_amp, l_freq, r_freq).clamp()
 
-    def segment_boundaries(self, n: int, params: dict, seed: int = 0) -> list[float]:
-        mu.set_rng(seed)
-        activity = self.make_activity(self.merged_params(params))
-        activity.initialise()
-        out: list[float] = []
+    def stage_plan(self, n: int, params: dict, seed: int = 0) -> list[tuple[float, object]]:
+        """``(start_s, kind)`` of every stage within *n* pulses, the first at 0;
+        empty if the activity has no stages."""
+        out: list[tuple[float, object]] = []
         prev = None
-        for i in range(n):
-            activity.run_simulation(0.0 if i == 0 else DT)
+        for i, (activity, _forced) in enumerate(self._simulate(n, params, seed)):
             label = activity.segment_label()
             if label is not None and label != prev:
-                if i > 0:
-                    out.append(i / FS)
+                out.append((i / FS if out else 0.0, activity.stage_kind()))
                 prev = label
         return out
 
+    def segment_boundaries(self, n: int, params: dict, seed: int = 0) -> list[float]:
+        return [t for t, _kind in self.stage_plan(n, params, seed)[1:]]
+
     def manual_params_at(self, n: int, params: dict, seed: int = 0) -> dict:
-        mu.set_rng(seed)
-        activity = self.make_activity(self.merged_params(params))
-        activity.initialise()
-        for i in range(n):
-            activity.run_simulation(0.0 if i == 0 else DT)
+        activity = None
+        for activity, _forced in self._simulate(n, params, seed):
+            pass
+        if activity is None:
+            mu.set_rng(seed)
+            activity = self.make_activity(self.merged_params(params))
+            activity.initialise()
         return activity.manual_snapshot()
 
 
 class BaseActivity:
-    """Common scaffolding mirroring Howl's abstract Activity."""
+    """Common scaffolding mirroring Howl's abstract Activity.
+
+    Stage editing (StimStudio, not Howl): an activity that implements
+    :meth:`advance_stage` sets ``supports_stage_edit``. While ``stage_hold`` is
+    on, its natural stage ends go through :meth:`_natural` and are skipped, so
+    the stage keeps going; the generator then calls :meth:`advance_stage` at
+    the edited border.
+    """
+
+    #: True if :meth:`advance_stage` is implemented (stage lengths can be edited)
+    supports_stage_edit = False
 
     def __init__(self, params=None):
         self.params = params or {}
         self.manager = ActivityManager()
+        self.stage_hold = False
+
+    @property
+    def stages_editable(self) -> bool:
+        return self.supports_stage_edit and not getattr(self, "manual", False)
 
     def initialise(self):
         pass
@@ -114,6 +185,24 @@ class BaseActivity:
         activity has no discrete segments. A change marks a boundary."""
         return None
 
+    def stage_kind(self):
+        """What kind of stage runs now, for activities whose next stage is not
+        implied by the current one (passed back to :meth:`advance_stage`)."""
+        return None
+
+    def _natural(self, transition, keep_going=None):
+        """A stage ends by itself: run *transition*, unless the stage is held;
+        then call *keep_going* (if given) so the stage carries on."""
+        if self.stage_hold:
+            if keep_going is not None:
+                keep_going()
+            return
+        transition()
+
+    def advance_stage(self, kind=None):
+        """Start the next stage now (*kind*: the ``stage_kind`` it had)."""
+        raise NotImplementedError
+
     def manual_snapshot(self) -> dict:
         """Current controllable parameter values, for reuse in manual control.
         A "manual": True key means the snapshot can be applied to manual mode."""
@@ -124,6 +213,7 @@ class BaseActivity:
 # Infinite licks
 # =====================================================================
 class LickActivity(BaseActivity):
+    supports_stage_edit = True
     LICK_TYPES = ("UNIDIRECTIONAL", "BIDIRECTIONAL")
     AMP_TYPES = ("CONSISTENT", "LICK", "DIP", "RAMP", "FLICKS")
 
@@ -176,7 +266,11 @@ class LickActivity(BaseActivity):
         reps = max(1, int(desired_time * speed))
         self.wave.restart()
         self.wave.set_speed(speed)
-        self.wave.stop_after_iterations(reps, self.new_lick)
+        self.wave.stop_after_iterations(
+            reps, lambda: self._natural(self.new_lick, self.wave.cancel_stop))
+
+    def advance_stage(self, kind=None):
+        self.new_lick()
 
     def get_pulse(self):
         wave_name = "unidirectional" if self.lick_type == "UNIDIRECTIONAL" else "bidirectional"
@@ -208,6 +302,7 @@ class LickActivity(BaseActivity):
 # Penetration
 # =====================================================================
 class PenetrationActivity(BaseActivity):
+    supports_stage_edit = True
     SPEED_RANGE = (0.3, 3.0)
     SPEED_CHANGE_RATE_RANGE = (0.05, 0.3)
     FEEL_RANGE = (0.5, 1.0)
@@ -221,7 +316,8 @@ class PenetrationActivity(BaseActivity):
         self.manual_feel = float(self.params.get("feel", 0.75))
         self._seg = 0
         self.feel = NiceSmoother(mu.random_in_range(*self.FEEL_RANGE))
-        self.speed_change_timer = Timer(lambda: mu.random_in_range(1.0, 20.0), True, self._speed_change)
+        self.speed_change_timer = Timer(lambda: mu.random_in_range(1.0, 20.0), True,
+                                        lambda: self._natural(self._speed_change))
         self.feel_change_timer = Timer(lambda: mu.random_in_range(2.0, 10.0), True, self._feel_change)
 
     def initialise(self):
@@ -266,6 +362,10 @@ class PenetrationActivity(BaseActivity):
     def segment_label(self):
         return self._seg  # a stage per speed change
 
+    def advance_stage(self, kind=None):
+        self._speed_change()
+        self.speed_change_timer.reset()
+
     def manual_snapshot(self):
         return {
             "manual": True,
@@ -278,6 +378,7 @@ class PenetrationActivity(BaseActivity):
 # Sliding vibrator
 # =====================================================================
 class VibroActivity(BaseActivity):
+    supports_stage_edit = True
     FREQ_RANGE = (0.0, 1.0)
     VIBE_POWER = 0.9
     POSITION_RANGE = (0.0, 1.0)
@@ -294,7 +395,8 @@ class VibroActivity(BaseActivity):
         self._pulse_tracker = 0.0
         self._vibe_active = False
         self._seg = 0
-        self.frequency_change_timer = Timer(lambda: mu.random_in_range(5.0, 30.0), True, self._frequency_change)
+        self.frequency_change_timer = Timer(lambda: mu.random_in_range(5.0, 30.0), True,
+                                            lambda: self._natural(self._frequency_change))
         self.hold_timer = Timer(lambda: mu.random_in_range(1.0, 3.0), False, self._new_target)
 
     def initialise(self):
@@ -340,6 +442,10 @@ class VibroActivity(BaseActivity):
     def segment_label(self):
         return self._seg  # a stage per frequency change
 
+    def advance_stage(self, kind=None):
+        self._frequency_change()
+        self.frequency_change_timer.reset()
+
     def manual_snapshot(self):
         return {
             "manual": True,
@@ -352,6 +458,7 @@ class VibroActivity(BaseActivity):
 # Milkmaster 3000
 # =====================================================================
 class MilkerActivity(BaseActivity):
+    supports_stage_edit = True
     WOMP_START_FREQ = 0.0
     WOMP_END_FREQ = 0.7
     WOMP_START_SPEED = 0.3
@@ -368,7 +475,8 @@ class MilkerActivity(BaseActivity):
         self.buzz_freq_a_start = self.buzz_freq_a_end = 0.75
         self.buzz_freq_b_start = self.buzz_freq_b_end = 0.75
         self.reverse_womp = False
-        self.buzz_timer = Timer(lambda: mu.random_in_range(6.0, 12.0), False, self._womp_start)
+        self.buzz_timer = Timer(lambda: mu.random_in_range(6.0, 12.0), False,
+                                lambda: self._natural(self._womp_start))
 
     def initialise(self):
         self.wave.add_wave(_wave("womp", [(0.0, 1.0, 0.0), (TMAX, 0.0, 0.0)]))
@@ -385,7 +493,7 @@ class MilkerActivity(BaseActivity):
         self.wave.set_speed(self.WOMP_START_SPEED)
         self.wave.set_target_speed(
             self.WOMP_END_SPEED, rate,
-            lambda: self.wave.stop_at_end_of_cycle(self._buzz_start))
+            lambda: self._natural(lambda: self.wave.stop_at_end_of_cycle(self._buzz_start)))
 
     def _buzz_start(self):
         self.stage = "BUZZ"
@@ -414,6 +522,13 @@ class MilkerActivity(BaseActivity):
     def segment_label(self):
         return self.stage
 
+    def advance_stage(self, kind=None):
+        if self.stage == "WOMP":
+            self._buzz_start()
+        else:
+            self.buzz_timer.cancel()
+            self._womp_start()
+
     def manual_snapshot(self):
         return {"stage": self.stage}
 
@@ -422,6 +537,8 @@ class MilkerActivity(BaseActivity):
 # Chaos
 # =====================================================================
 class ChaosActivity(BaseActivity):
+    supports_stage_edit = True
+
     def __init__(self, params=None):
         super().__init__(params)
         self.cycle_time = float(self.params.get("cycle_time", 1.0))
@@ -443,7 +560,7 @@ class ChaosActivity(BaseActivity):
         super().run_simulation(dt)
         self._counter += dt
         if self._counter > self.cycle_time:
-            self._randomise()
+            self._natural(self._randomise)
             self._counter -= self.cycle_time
 
     def get_pulse(self):
@@ -452,11 +569,16 @@ class ChaosActivity(BaseActivity):
     def segment_label(self):
         return self._seg  # a stage per random cycle
 
+    def advance_stage(self, kind=None):
+        self._randomise()
+        self._counter = 0.0
+
 
 # =====================================================================
 # Luxury HJ
 # =====================================================================
 class LuxuryHJActivity(BaseActivity):
+    supports_stage_edit = True
     HJ_SPEED_RANGE = (0.3, 3.0)
     HJ_SPEED_CHANGE_RATE_RANGE = (0.05, 0.3)
     BONUS_SPEED_RANGE = (1.5, 5.0)
@@ -479,8 +601,11 @@ class LuxuryHJActivity(BaseActivity):
         self.manual_bonus = str(self.params.get("bonus", "Off")) if self.manual else "Off"
         self.manual_bonus_speed = float(self.params.get("bonus_speed", 3.0))
         self._seg = 0
-        self.speed_change_timer = Timer(lambda: mu.random_in_range(1.0, 20.0), True, self._speed_change)
-        self.bonus_timer = Timer(lambda: mu.random_in_range(10.0, 25.0), False)
+        self.speed_change_timer = Timer(lambda: mu.random_in_range(1.0, 20.0), True,
+                                        lambda: self._natural(self._speed_change))
+        self.bonus_timer = Timer(lambda: mu.random_in_range(10.0, 25.0), False,
+                                 lambda: self._natural(lambda: None,
+                                                       lambda: self.bonus_timer.hold(3600.0)))
 
     def initialise(self):
         self.hj.add_wave(_wave("hj", [(0.0, 0.0, 0.0), (0.5, 1.0, 0.0)]))
@@ -523,7 +648,7 @@ class LuxuryHJActivity(BaseActivity):
         super().run_simulation(dt)
         if (not self.manual and not self.bonus_timer.is_running
                 and mu.rng().random() < (self.bonus_probability * dt) / 60.0):
-            self._start_bonus()
+            self._natural(self._start_bonus)
 
     def get_pulse(self):
         position = self.hj.get_position("hj")
@@ -548,6 +673,27 @@ class LuxuryHJActivity(BaseActivity):
         if self.bonus_timer.is_running:
             return (self._seg, "bonus", self.bonus_channel)
         return self._seg
+
+    def stage_kind(self):
+        if self.bonus_timer.is_running:
+            return ("bonus_A", "bonus_B")[self.bonus_channel]
+        return "stroke"
+
+    def advance_stage(self, kind=None):
+        if kind in ("bonus_A", "bonus_B"):
+            channel = 0 if kind == "bonus_A" else 1
+            if not self.bonus_timer.is_running:
+                self._start_bonus(channel)
+            elif channel != self.bonus_channel:
+                self.bonus_channel = channel
+            else:
+                self._speed_change()
+                self.speed_change_timer.reset()
+        elif self.bonus_timer.is_running:
+            self.bonus_timer.cancel()
+        else:
+            self._speed_change()
+            self.speed_change_timer.reset()
 
     def manual_snapshot(self):
         bonus_on = self.bonus_active
@@ -627,11 +773,13 @@ class Calibration1Activity(BaseActivity):
 
 
 class Calibration2Activity(BaseActivity):
+    supports_stage_edit = True
+
     def __init__(self, params=None):
         super().__init__(params)
         self.wave = WaveManager()
         self.phase = 0  # 0=A, 1=B, 2=BOTH
-        self.phase_timer = Timer(16.0, True, self._next_phase)
+        self.phase_timer = Timer(16.0, True, lambda: self._natural(self._next_phase))
 
     def initialise(self):
         self.wave.add_wave(_wave("calibration", [(0.0, 0.0, 0.0), (0.5, 1.0, 0.0)]))
@@ -652,6 +800,10 @@ class Calibration2Activity(BaseActivity):
     def segment_label(self):
         return self.phase
 
+    def advance_stage(self, kind=None):
+        self._next_phase()
+        self.phase_timer.reset()
+
     def manual_snapshot(self):
         return {"phase": ("A", "B", "BOTH")[self.phase]}
 
@@ -660,6 +812,7 @@ class Calibration2Activity(BaseActivity):
 # BJ Megamix
 # =====================================================================
 class BJActivity(BaseActivity):
+    supports_stage_edit = True
     LICK_FREQ_RANGE = (0.8, 1.0)
     BJ_SPEED_RANGE = (0.2, 1.2)
     BJ_SPEED_CHANGE_RATE_RANGE = (0.03, 0.2)
@@ -678,9 +831,9 @@ class BJActivity(BaseActivity):
         if self.stage not in self.STAGES:
             self.stage = mu.choice(self.STAGES)
         self.primary_timer = Timer(lambda: mu.random_in_range(20.0, 60.0), False,
-                                   lambda: self.wave.stop_at_end_of_cycle(self._next_stage))
+                                   lambda: self._natural(self._stage_ends))
         self.secondary_timer = Timer(lambda: mu.random_in_range(6.0, 20.0), False,
-                                     lambda: self.wave.stop_at_end_of_cycle(self._next_stage))
+                                     lambda: self._natural(self._stage_ends))
         self.speed_change_timer = Timer(lambda: mu.random_in_range(1.0, 20.0), True, self._speed_change)
 
     def initialise(self):
@@ -729,9 +882,15 @@ class BJActivity(BaseActivity):
             else:
                 self.secondary_timer.reset()
 
+    def _stage_ends(self):
+        self.wave.stop_at_end_of_cycle(self._next_stage)
+
     def _next_stage(self):
         nxt = mu.choice([s for s in self.STAGES if s != self.stage])
         self._set_stage(nxt)
+
+    def advance_stage(self, kind=None):
+        self._next_stage()
 
     def get_pulse(self):
         if self.stage == "FullLick":
@@ -776,6 +935,7 @@ class BJActivity(BaseActivity):
 # Fast/slow
 # =====================================================================
 class FastSlowActivity(BaseActivity):
+    supports_stage_edit = True
     MIN_SPEED = 0.15
     MAX_SPEED = 5.0
     SPEED_CHANGE_RATE_RANGE = (0.1, 0.3)
@@ -815,7 +975,7 @@ class FastSlowActivity(BaseActivity):
         target = self.MAX_SPEED if self.accelerating else self.MIN_SPEED
         rate = mu.random_in_range(*self.SPEED_CHANGE_RATE_RANGE)
         self.wave.set_speed(start)
-        self.wave.set_target_speed(target, rate, self._next_iteration)
+        self.wave.set_target_speed(target, rate, lambda: self._natural(self._next_iteration))
         self.wave2.set_speed(target)
         self.wave2.set_target_speed(start, rate)
         if mu.rng().random() < self.WAVE_SHAPE_CHANGE_PROBABILITY:
@@ -842,6 +1002,9 @@ class FastSlowActivity(BaseActivity):
 
     def segment_label(self):
         return self._seg
+
+    def advance_stage(self, kind=None):
+        self._next_iteration()
 
 
 # =====================================================================
@@ -907,6 +1070,7 @@ class SimplexActivity(BaseActivity):
 # Relentless
 # =====================================================================
 class RelentlessActivity(BaseActivity):
+    supports_stage_edit = True
     SPEED_RANGE = (0.2, 0.4)
     SPEED_BIAS = 2.5
     FREQ_RANGE = (0.0, 1.0)
@@ -921,7 +1085,7 @@ class RelentlessActivity(BaseActivity):
         self.swap = mu.next_bool()
         self._seg = 0
         self.iteration_timer = Timer(lambda: mu.random_in_range(1.0, 30.0), True,
-                                     lambda: self.wave.stop_at_end_of_cycle(self._next_iteration))
+                                     lambda: self._natural(self._iteration_ends))
 
     def initialise(self):
         self.manager.register(self.wave)
@@ -977,14 +1141,22 @@ class RelentlessActivity(BaseActivity):
         amp_a, amp_b = (long_amp, short_amp) if self.swap else (short_amp, long_amp)
         return Pulse(amp_a, amp_b, self.freq_a, self.freq_b)
 
+    def _iteration_ends(self):
+        self.wave.stop_at_end_of_cycle(self._next_iteration)
+
     def segment_label(self):
         return self._seg
+
+    def advance_stage(self, kind=None):
+        self._next_iteration()
+        self.iteration_timer.reset()
 
 
 # =====================================================================
 # Overflowing
 # =====================================================================
 class OverflowingActivity(BaseActivity):
+    supports_stage_edit = True
     SPEED_RANGE = (0.05, 0.1)
     FREQ_RANGE = (0.6, 1.0)
     FREQ_CHANGE_RATE_RANGE = (0.02, 0.05)
@@ -1041,7 +1213,8 @@ class OverflowingActivity(BaseActivity):
         self.wave.add_wave(short_wave, "shortWave")
         self.wave.set_speed(speed)
         self.wave.restart()
-        self.wave.stop_at_end_of_cycle(self._next_iteration)
+        self.wave.stop_at_end_of_cycle(
+            lambda: self._natural(self._next_iteration, self.wave.cancel_stop))
 
     def get_pulse(self):
         long_amp = self.wave.get_position("longWave")
@@ -1053,11 +1226,15 @@ class OverflowingActivity(BaseActivity):
     def segment_label(self):
         return self._seg
 
+    def advance_stage(self, kind=None):
+        self._next_iteration()
+
 
 # =====================================================================
 # Succubus
 # =====================================================================
 class SuccubusActivity(BaseActivity):
+    supports_stage_edit = True
     SPEED_RANGE = (0.06, 2.0)
     SPEED_BIAS = 3.5
     SPEED_CHANGE_RATE_RANGE = (0.03, 0.2)
@@ -1077,7 +1254,8 @@ class SuccubusActivity(BaseActivity):
         self.amp_prop_b = NiceSmoother(mu.random_in_range(*self.PROPORTION_RANGE))
         self.freq_prop_a = NiceSmoother(mu.random_in_range(*self.PROPORTION_RANGE))
         self.freq_prop_b = NiceSmoother(mu.random_in_range(*self.PROPORTION_RANGE))
-        self.shape_timer = Timer(lambda: mu.random_in_range(10.0, 40.0), True, self._shape_change)
+        self.shape_timer = Timer(lambda: mu.random_in_range(10.0, 40.0), True,
+                                 lambda: self._natural(self._shape_change))
         self.speed_timer = Timer(lambda: mu.random_in_range(10.0, 30.0), True, self._speed_change)
         self.proportion_timer = Timer(lambda: mu.random_in_range(10.0, 30.0), True, self._proportion_change)
         self._seg = 0
@@ -1118,7 +1296,7 @@ class SuccubusActivity(BaseActivity):
             if mu.rng().random() < self.PROPORTION_CHANGE_PROBABILITY:
                 sm.set_target(mu.random_in_range(*self.PROPORTION_RANGE), self.PROPORTION_CHANGE_RATE)
 
-    def _shape_change(self):
+    def _shape_change(self, force=False):
         changed = False
         for wm in self.wms:
             if mu.rng().random() < self.WAVE_SHAPE_CHANGE_PROBABILITY:
@@ -1127,8 +1305,16 @@ class SuccubusActivity(BaseActivity):
             if mu.rng().random() < self.WAVE_SHAPE_CHANGE_PROBABILITY:
                 wm.add_wave(self._random_wave(mu.random_int_in_range(*self.WAVE_POINTS_RANGE)), "freq")
                 changed = True
+        if force and not changed:
+            wm = mu.choice(self.wms)
+            wm.add_wave(self._random_wave(mu.random_int_in_range(*self.WAVE_POINTS_RANGE)), "amp")
+            changed = True
         if changed:
             self._seg += 1
+
+    def advance_stage(self, kind=None):
+        self._shape_change(force=True)
+        self.shape_timer.reset()
 
     def _speed_change(self):
         for wm in self.wms:
@@ -1155,6 +1341,7 @@ class SuccubusActivity(BaseActivity):
 # Sine time
 # =====================================================================
 class SineTimeActivity(BaseActivity):
+    supports_stage_edit = True
     SINE_MAG_RANGE = (0.1, 0.3)
     SINE_SPEED_RANGE = (0.4, 0.88)
     FREQ_RANGE = (0.5, 0.75)
@@ -1174,8 +1361,11 @@ class SineTimeActivity(BaseActivity):
         self.freq_a = mu.random_in_range(*self.FREQ_RANGE)
         self.freq_b = mu.random_in_range(*self.FREQ_RANGE)
         self.pattern_timer = Timer(lambda: mu.random_in_range(8.0, 15.0), False,
-                                   lambda: self.break_timer.reset())
-        self.break_timer = Timer(lambda: mu.random_in_range(0.8, 5.0, 2.5), False, self._next_iteration)
+                                   lambda: self._natural(self.break_timer.reset,
+                                                         lambda: self.pattern_timer.hold(3600.0)))
+        self.break_timer = Timer(lambda: mu.random_in_range(0.8, 5.0, 2.5), False,
+                                 lambda: self._natural(self._next_iteration,
+                                                       lambda: self.break_timer.hold(3600.0)))
 
     def initialise(self):
         self.manager.register(self.pattern_timer)
@@ -1223,6 +1413,14 @@ class SineTimeActivity(BaseActivity):
 
     def segment_label(self):
         return "break" if self.break_timer.is_running else self._seg
+
+    def advance_stage(self, kind=None):
+        if self.break_timer.is_running:
+            self.break_timer.cancel()
+            self._next_iteration()
+        else:
+            self.pattern_timer.cancel()
+            self.break_timer.reset()
 
     def manual_snapshot(self):
         return {

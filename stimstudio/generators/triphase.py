@@ -302,3 +302,62 @@ class TriAttractor(TriphaseGenerator):
         r = float(p["radius"])
         vol = float(p["volume"]) * (1.0 - float(p["vol_depth"]) * (1.0 - c))
         return _track(n, vol, r * (2 * a - 1), r * (2 * b - 1), float(p["freq"]))
+
+
+SQUEEZE_TARGETS = ("cycle L → R → N", "electrode L", "electrode R", "electrode N",
+                   "rotate", "random")
+
+
+@register
+class TriSqueeze(TriphaseGenerator):
+    """The point breathes out from the centre toward the edge and back: out,
+    a short hold at the edge, back. The edge it heads for can cycle through the
+    electrodes, stay on one, rotate or be random per breath."""
+
+    type_id = "tri_squeeze"
+    label = "Squeeze (centre ↔ edge)"
+    stochastic = True
+
+    @classmethod
+    def param_specs(cls):
+        return [ParamSpec("rate", "Breaths per second", "float", 0.25, 0.01, 3.0, 0.01),
+                ParamSpec("r_min", "Inner radius", "float", 0.0, 0.0, 1.0, 0.01),
+                ParamSpec("r_max", "Outer radius", "float", 0.95, 0.0, 1.0, 0.01),
+                ParamSpec("out_share", "Going out (share of a breath)", "float", 0.4, 0.05, 0.9,
+                          0.01),
+                ParamSpec("hold_share", "Hold at the edge (share)", "float", 0.15, 0.0, 0.8, 0.01),
+                ParamSpec("target", "Toward", "choice", "cycle L → R → N",
+                          choices=SQUEEZE_TARGETS),
+                ParamSpec("rotate", "Rotation (rev/min)", "float", 2.0, -60.0, 60.0, 0.5),
+                ParamSpec("vol_depth", "Volume lower in the centre", "float", 0.3, 0.0, 1.0, 0.01),
+                ParamSpec("freq_out", "Pulse freq at the edge", "float", 0.8, 0.0, 1.0, 0.01),
+                ] + cls.common_specs()
+
+    def render(self, n, params, seed=0):
+        p = self.merged_params(params)
+        t = np.arange(n) / FS
+        ph = t * float(p["rate"])
+        cyc = np.floor(ph).astype(np.int64)
+        u = ph - cyc
+        o = float(p["out_share"])
+        h = min(float(p["hold_share"]), 0.95 - o)
+        back = max(0.05, 1.0 - o - h)
+        breath = np.where(u < o, 0.5 - 0.5 * np.cos(np.pi * u / o),
+                          np.where(u < o + h, 1.0,
+                                   0.5 + 0.5 * np.cos(np.pi * np.clip((u - o - h) / back, 0, 1))))
+        lo, hi = float(p["r_min"]), float(p["r_max"])
+        r = lo + (hi - lo) * breath
+        target = p["target"]
+        deg = ELECTRODE_ANGLES_DEG
+        if target.startswith("electrode "):
+            ang = np.full(n, np.radians(deg.get(target[-1], 150.0)))
+        elif target == "rotate":
+            ang = np.pi / 2 + 2 * np.pi * float(p["rotate"]) / 60.0 * t
+        elif target == "random":
+            n_cyc = int(cyc[-1]) + 1 if n else 1
+            ang = np.random.default_rng(seed).uniform(0, 2 * np.pi, n_cyc)[cyc]
+        else:
+            ang = np.radians(np.array([deg["L"], deg["R"], deg["N"]]))[cyc % 3]
+        vol = float(p["volume"]) * (1.0 - float(p["vol_depth"]) * (1.0 - breath))
+        freq = float(p["freq"]) + (float(p["freq_out"]) - float(p["freq"])) * breath
+        return _track(n, vol, r * np.cos(ang), r * np.sin(ang), freq)

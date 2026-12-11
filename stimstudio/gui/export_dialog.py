@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox, Q
                              QRadioButton, QVBoxLayout, QWidget)
 
 from ..core.export import (FUNSCRIPT_FORMAT, AudioSettings, FunscriptSettings, describe_audio,
-                           export_mix, export_stems, stem_tracks, written_paths)
+                           export_mix, export_stems, has_triphase, stem_tracks, written_paths)
 from ..io.funscript_export import LAYOUT_SEPARATE, LAYOUT_SINGLE
 from . import metrics, theme
 from .settings import app_settings
@@ -101,7 +101,8 @@ class ExportDialog(QDialog):
         fh = QHBoxLayout(fs_row)
         fh.setContentsMargins(0, 0, 0, 0)
         self.fs_layout = QComboBox()
-        self.fs_layout.addItem("4 files (.amp_a / .amp_b / .freq_a / .freq_b)", LAYOUT_SEPARATE)
+        self.fs_layout.addItem("a file per axis (.amp_a / .amp_b / .freq_a / .freq_b …)",
+                               LAYOUT_SEPARATE)
         self.fs_layout.addItem("one multi-axis file", LAYOUT_SINGLE)
         idx = self.fs_layout.findData(str(self.settings.value("export/funscript_layout",
                                                               LAYOUT_SEPARATE)))
@@ -119,6 +120,20 @@ class ExportDialog(QDialog):
         fh.addWidget(self.fs_tol)
         self.fs_row = fs_row
         form.addRow("Funscript", fs_row)
+        self.fs_tri = QComboBox()
+        self.fs_tri.addItem("restim axes, frequency → pulse_frequency", "pulse_frequency")
+        self.fs_tri.addItem("restim axes, frequency → frequency (carrier)", "frequency")
+        self.fs_tri.addItem("restim axes, no frequency", "none")
+        self.fs_tri.addItem("don't write", "off")
+        idx = self.fs_tri.findData(str(self.settings.value("export/funscript_triphase",
+                                                           "pulse_frequency")))
+        self.fs_tri.setCurrentIndex(max(0, idx))
+        self.fs_tri.setToolTip(
+            "Triphase tracks: position as alpha / beta (alpha towards the neutral "
+            "electrode N, beta towards L), volume and the frequency lane, in the axis "
+            "names restim reads (.alpha / .beta / .volume / .pulse_frequency)")
+        metrics.shrinkable_combo(self.fs_tri)
+        form.addRow("Triphase", self.fs_tri)
 
         path_row = QHBoxLayout()
         self.path = QLineEdit()
@@ -158,6 +173,8 @@ class ExportDialog(QDialog):
         for label, w in self.audio_rows:
             self.form.setRowVisible(w, audio)
         self.form.setRowVisible(self.fs_row, self.fmt == FUNSCRIPT_FORMAT)
+        self.form.setRowVisible(self.fs_tri, self.fmt == FUNSCRIPT_FORMAT
+                                and has_triphase(self.doc.project))
         folder = Path(self.window._last_dir())
         current = self.path.text().strip()
         if current:
@@ -210,8 +227,10 @@ class ExportDialog(QDialog):
             device_settings=panel.settings_dict() if use else None)
 
     def funscript_settings(self) -> FunscriptSettings:
+        tri = self.fs_tri.currentData()
         return FunscriptSettings(layout=self.fs_layout.currentData(),
-                                 tolerance=self.fs_tol.value())
+                                 tolerance=self.fs_tol.value(), triphase=tri != "off",
+                                 tri_freq_axis=None if tri in ("none", "off") else tri)
 
     # ── run ─────────────────────────────────────────────────────────────────
     def run(self) -> list[Path] | None:
@@ -226,6 +245,7 @@ class ExportDialog(QDialog):
             funscript = self.funscript_settings()
             self.settings.setValue("export/funscript_layout", funscript.layout)
             self.settings.setValue("export/funscript_tolerance", funscript.tolerance)
+            self.settings.setValue("export/funscript_triphase", self.fs_tri.currentData())
         if audio is not None or self.stems.isChecked():
             self.window.playback.stop()   # this holds the GUI thread: nothing would read Esc
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
@@ -238,7 +258,7 @@ class ExportDialog(QDialog):
                 if path.suffix.lower() != f".{self.fmt}":
                     path = path.with_suffix(f".{self.fmt}")
                 export_mix(self.doc.project, path, start, end, audio, self.doc.cache, funscript)
-                written = written_paths(path, self.fmt, funscript)
+                written = written_paths(path, self.fmt, funscript, self.doc.project)
         except Exception as e:  # noqa: BLE001
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(self, "Export", str(e))

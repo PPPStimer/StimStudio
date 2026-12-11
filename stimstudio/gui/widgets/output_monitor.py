@@ -173,7 +173,9 @@ class OutputMonitor(QWidget):
     # ── layout / options ────────────────────────────────────────────────────
     @property
     def mode(self) -> str:
-        return self.view.currentText()
+        """The view's id (the combo's text may be translated)."""
+        i = self.view.currentIndex()
+        return VIEWS[i] if 0 <= i < len(VIEWS) else VIEWS[0]
 
     def _layout_view(self) -> None:
         ci = self.glw.ci

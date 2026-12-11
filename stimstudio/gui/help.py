@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QDialog, QTextBrowser, QVBoxLayout
+from PyQt6.QtWidgets import QDialog, QHBoxLayout, QPushButton, QTextBrowser, QVBoxLayout
 
 from . import metrics
 
@@ -22,7 +22,9 @@ MOUSE = (
     ("Zoom / scroll", "Ctrl+wheel · Shift+wheel · wheel"),
     ("Envelope points", "Click a lane to add · drag to move · right-click to delete"),
     ("Show sub-lanes", "▶ in the track header"),
-    ("Import", "Drop audio files, .funscript or beat timestamp .csv files onto a track"),
+    ("Import", "Drop audio files, .funscript or beat timestamp .csv files onto a track · "
+               "File → Import StimVid analysis… reads a .stimvid.json (also offered when a "
+               "video with one next to it is opened)"),
     ("Beat marks", "Clip right-click → Beat marks from peaks… · select marks + clips → "
                    "Convert to pattern"),
     ("Pattern marks", "Pattern editor: double-click adds · drag moves · drag the tick top / "
@@ -75,6 +77,12 @@ class ShortcutsDialog(QDialog):
         html.append("</table>")
         view.setHtml("".join(html))
         self.view = view
+        row = QHBoxLayout()
+        row.addStretch(1)
+        custom = QPushButton("Customize shortcuts…")
+        custom.clicked.connect(lambda: (self.close(), window.show_shortcut_editor()))
+        row.addWidget(custom)
+        lay.addLayout(row)
 
 
 def about_text() -> str:

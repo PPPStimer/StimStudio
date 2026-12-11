@@ -66,14 +66,66 @@ def test_noise_amount_automation_scales_noise():
     np.testing.assert_array_equal(apply_effects(const(), [eff]), const())
 
 
-def test_clip_effect_automation_uses_timeline_time():
+FLAT = {"amp_speed": 0, "amp_min": 0.8, "amp_max": 0.8}
+
+
+def _step_env(at_s):
+    """scale_amplitude value 0 before *at_s*, 1 from there on."""
+    return {"value": {"points": [[0.0, 0.0], [at_s, 0.0], [at_s + 0.001, 0.25]],
+                      "interp": "hold", "enabled": True}}
+
+
+def test_clip_effect_automation_uses_source_time():
     eff = get_effect("scale_amplitude").make()
-    eff["automation"] = {"value": {"points": [[0.0, 0.0], [10.0, 0.0], [10.01, 0.25]],
-                                   "enabled": True}}
-    src = GeneratorSource("waveform", {"amp_speed": 0, "amp_min": 0.8, "amp_max": 0.8})
+    eff["automation"] = _step_env(0.5)                 # 0.5 s into the clip
+    src = GeneratorSource("waveform", FLAT)
     p = Project(tracks=[Track(clips=[Clip(src, start_s=10.0, length_s=1.0, effects=[eff])])])
     m = render_master(p)
-    assert m[401:440, 0].min() == pytest.approx(0.8, abs=1e-4)   # after t = 10.01 s: value 1
+    assert m[400:419, 0].max() < 1e-6                              # 10.0–10.5 s: value 0
+    assert m[421:440, 0].min() == pytest.approx(0.8, abs=1e-4)     # from 10.5 s: value 1
+
+
+def test_clip_automation_follows_the_trim():
+    """With 0.25 s trimmed off the start, the step comes 0.25 s after the clip start."""
+    eff = get_effect("scale_amplitude").make()
+    eff["automation"] = _step_env(0.5)
+    clip = Clip(GeneratorSource("waveform", FLAT), start_s=0.0, length_s=1.0, trim_s=0.25,
+                effects=[eff])
+    m = render_master(Project(tracks=[Track(clips=[clip])]))
+    assert m[:9, 0].max() < 1e-6 and m[11:40, 0].min() > 0.79
+
+
+def test_split_keeps_clip_automation_in_place(window):
+    from stimstudio.core.render import render_clip
+    doc = window.doc
+    eff = get_effect("scale_amplitude").make()
+    eff["automation"] = _step_env(1.5)
+    clip = Clip(GeneratorSource("waveform", FLAT), start_s=0.0, length_s=3.0, effects=[eff])
+    doc.add_tracks_with_clips([("auto", [clip])])
+    before = render_clip(clip)
+    right = doc.split_clips([clip.id], 1.0)[0]
+    left = doc.project.find_clip(clip.id)[1]
+    joined = np.concatenate([render_clip(left), render_clip(right)])
+    np.testing.assert_allclose(joined[:, :2], before[:, :2], atol=1e-6)
+
+
+def test_shift_automation_keeps_the_value_at_the_new_start():
+    from stimstudio.effects import shift_automation
+    eff = get_effect("scale_amplitude").make()
+    eff["automation"] = {"value": ramp_env(2.0, 0.0, 1.0)}
+    out = shift_automation([eff], 1.0)
+    assert out[0]["automation"]["value"]["points"] == [[0.0, 0.5], [1.0, 1.0]]
+    assert eff["automation"]["value"]["points"] == [[0.0, 0.0], [2.0, 1.0]]   # a copy
+
+
+def test_master_automation_uses_timeline_time():
+    eff = get_effect("scale_amplitude").make()
+    eff["automation"] = _step_env(1.0)
+    src = GeneratorSource("waveform", FLAT)
+    p = Project(tracks=[Track(clips=[Clip(src, start_s=0.0, length_s=2.0)])],
+                master_effects=[eff])
+    m = render_master(p)
+    assert m[:39, 0].max() < 1e-6 and m[41:80, 0].min() > 0.79
 
 
 def test_automation_survives_save(tmp_path):
@@ -133,7 +185,49 @@ def test_clip_tab_follows_selection(window, fx):
     window.editor.select_clips([clip.id])
     fx.clip.add("vibrato")
     assert clip.effects[0]["type"] == "vibrato"
-    assert not fx.clip.cards[0].auto_buttons      # automation lanes exist only for tracks
+    assert fx.clip.cards[0].auto_buttons and not fx.clip.cards[0].strips
+
+
+def test_clip_automation_strip(window, fx):
+    from stimstudio.gui.widgets.auto_strip import PAD
+    doc = window.doc
+    clip = doc.project.tracks[1].clips[0]
+    window.editor.select_clips([clip.id])
+    fx.clip.add("scale_amplitude")
+    card = fx.clip.cards[0]
+    card.auto_buttons["value"].setChecked(True)
+    assert clip.effects[0]["automation"]["value"]["points"] == [[0.0, 0.25]]
+    strip = card.strips["value"]
+    assert strip.window == (clip.trim_s, clip.trim_s + clip.length_s)
+    assert not card.form._widgets["value"][1].isEnabled()
+    strip.resize(400, strip.height())
+    strip.setSceneRect(0, 0, strip.viewport().width(), strip.viewport().height())
+    x = strip._x(clip.trim_s + clip.length_s / 2)
+    y0 = strip._y(0.0)
+    strip.mousePressEvent(StripEvent(x, y0))
+    strip.mouseReleaseEvent(StripEvent(x, y0))
+    pts = clip.effects[0]["automation"]["value"]["points"]
+    assert len(pts) == 2 and pts[1][1] == 0.0
+    strip.interpChanged.emit("hold")
+    assert clip.effects[0]["automation"]["value"]["interp"] == "hold"
+    strip.mousePressEvent(StripEvent(strip._x(pts[1][0]), y0, Qt.MouseButton.RightButton))
+    assert len(clip.effects[0]["automation"]["value"]["points"]) == 1
+    card.auto_buttons["value"].setChecked(False)
+    assert "automation" not in clip.effects[0] and not fx.clip.cards[0].strips
+    assert PAD > 0
+
+
+def test_master_strip_follows_the_song_view(window, fx):
+    fx.master.add("scale_amplitude")
+    card = fx.master.cards[-1]
+    card.auto_buttons["value"].setChecked(True)
+    strip = card.strips["value"]
+    window.editor.zoom(2.0, 0.0)
+    window.editor._rebuild_visible()          # normally on a short timer
+    t0, t1 = window.editor.visible_range()
+    assert strip.window == pytest.approx((t0, t1))
+    window.playback.playheadChanged.emit(3.0)
+    assert strip.playhead == 3.0
 
 
 def test_automation_toggle_creates_a_lane(window, fx):
@@ -154,6 +248,24 @@ def test_automation_toggle_creates_a_lane(window, fx):
     ed.remove_fx_automation(track.id, 0, "depth")
     assert "depth" not in track.effects[0].get("automation", {})
     assert ed.layout.row(track.id).n_lanes == 4
+
+
+class StripEvent:
+    def __init__(self, x, y, button=Qt.MouseButton.LeftButton,
+                 mods=Qt.KeyboardModifier.AltModifier):
+        self._pos, self._button, self._mods = QPointF(x, y), button, mods
+
+    def position(self):
+        return self._pos
+
+    def globalPosition(self):
+        return self._pos
+
+    def button(self):
+        return self._button
+
+    def modifiers(self):
+        return self._mods
 
 
 # ── envelope gestures ───────────────────────────────────────────────────────

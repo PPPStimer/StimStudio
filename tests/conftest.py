@@ -6,9 +6,15 @@ from pathlib import Path
 # raster rendering (no GL context exists offscreen).
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["STIMSTUDIO_SOFTWARE_RENDER"] = "1"
+# the tests' session log never reaches the user's real one
+os.environ["STIMSTUDIO_SESSION_LOG"] = os.path.join(os.environ.get("TEMP", "/tmp"),
+                                                    f"stimstudio-test-sessions-{os.getpid()}.json")
 # never touch the user's real autosave folder
 os.environ.setdefault("STIMSTUDIO_AUTOSAVE_DIR", os.path.join(os.environ.get("TEMP", "/tmp"),
                                                               "stimstudio-test-autosave"))
+# never load the user's own generator plugins
+os.environ["STIMSTUDIO_PLUGIN_DIR"] = os.path.join(os.environ.get("TEMP", "/tmp"),
+                                                   f"stimstudio-test-plugins-{os.getpid()}")
 
 import pytest  # noqa: E402
 
@@ -40,6 +46,9 @@ def qapp(tmp_path_factory):
     QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope,
                       str(tmp_path_factory.mktemp("settings")))
     app = QApplication.instance() or QApplication([])
+    # the community lookup is on by default: no network in the tests
+    from stimstudio.gui.settings import app_settings
+    app_settings().setValue("community/enabled", False)
     yield app
 
 

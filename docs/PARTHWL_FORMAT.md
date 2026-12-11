@@ -22,7 +22,8 @@ This page has two parts: how StimStudio uses the format, then the original WaveH
 Files from WaveHowl, HWL Viewer and StimStudio all import as clips.
 
 * With `source` present, it decides between a generator clip and a pulse clip. Without it, a placeholder generator (`waveform` with empty `params`) together with a `cache` means a pulse clip (HWL Viewer files); anything else is a generator clip (WaveHowl files).
-* A generator clip is re-rendered from its definition; its `cache` is not used.
+* A generator clip is re-rendered from its definition; its `cache` is not used. Exception: a generator type that isn't installed (a user plugin). Its `cache` then plays, padded with silence for `trim_start_s`.
+* **Plugin generators:** `generator.plugin` = `{"file": "<plugin>.py", "version": "<version>"}` names the user plugin that defines the type. It is for information only, and the plugin itself is never stored.
 * Effects without a `channels` key are WaveHowl-style and are converted: they are sorted into WaveHowl's canonical order (which also accepts `scale_frequency`, placed just before `scale_amplitude`), effects outside that list are dropped, `feel` becomes `1 / feel`, and the noise effects get the generator's seed.
 
 `python -m stimstudio info file.parthwl` prints a summary of a file.
@@ -81,6 +82,7 @@ A `.parthwl` file is a **UTF-8 encoded JSON** file representing one estim signal
 | `end_at_zero` | bool | `false` | If true, amplitude is linearly faded to 0 over the final `fade_seconds` for clean concatenation. |
 | `fade_seconds` | float | `0.3` | Length of the end-fade in seconds (only used when `end_at_zero` is true). |
 | `cache` | object | absent | Pre-rendered pulse data — see below. |
+| `stretch` | float | `1.0` | Time stretch (StimStudio, written only when not 1). The source — the generator output after `trim_start_s`, or the `cache` — covers `duration_s / stretch` seconds and is resampled linearly onto `duration_s` (2.0 plays the same content twice as long; frequencies stay). `cache.n` is the unstretched source length. |
 
 ---
 
@@ -350,5 +352,6 @@ This is the same per-pulse layout as Howl's native `.hwl` format (which prefixes
 1. Parse as UTF-8 JSON.
 2. Verify `format == "parthwl"` and `version == 1`.
 3. **Use cache if present:** check `cache.encoding == "base64-f32le"`, base64-decode `cache.data`, unpack `cache.n` pulses as `[l_amp, r_amp, l_freq, r_freq]` float32-LE tuples.
-4. **Re-render if no cache:** use `generator.type` + `generator.params` + `generator.seed` to run the generator for `round((trim_start_s + duration_s) * fs)` pulses, discard the first `round(trim_start_s * fs)` pulses, then apply effects in canonical order. If `end_at_zero` is true, fade amplitude to 0 over the final `fade_seconds`.
+4. **Re-render if no cache:** use `generator.type` + `generator.params` + `generator.seed` to run the generator for `round((trim_start_s + duration_s / stretch) * fs)` pulses, discard the first `round(trim_start_s * fs)` pulses, then apply effects in canonical order. If `end_at_zero` is true, fade amplitude to 0 over the final `fade_seconds`.
+   **Stretch** (if `stretch` ≠ 1): resample the source pulses (cached or rendered) linearly in time to `round(duration_s * fs)` pulses, before the end-fade.
 5. Map `channel_map.left` and `channel_map.right` to the target Coyote channels (A or B).

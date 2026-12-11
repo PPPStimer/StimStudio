@@ -32,6 +32,7 @@ class _CurveEditor(QWidget):
         super().__init__(parent)
         self.total_s = 8.0          # source span shown: trim + clip length
         self.trim_s = 0.0
+        self.stretch = 1.0
         self.data: dict[str, np.ndarray] = {}
         self._last: dict[str, tuple[int, float] | None] = {"amp": None, "freq": None}
         self._stroke_dirty = False
@@ -86,8 +87,10 @@ class _CurveEditor(QWidget):
     def key(self, kind: str, side: str) -> str:
         return self.KEY_FORMAT.format(kind=kind, side=side)
 
-    def set_span(self, trim_s: float, length_s: float) -> None:
+    def set_span(self, trim_s: float, length_s: float, stretch: float = 1.0) -> None:
+        """*length_s* in source time; *stretch* maps the rendered (timeline) rows."""
         self.trim_s = trim_s
+        self.stretch = stretch or 1.0
         self.total_s = max(0.1, trim_s + length_s)
         self.plots["amp"].setXRange(0.0, self.total_s, padding=0.01)
         for shade in self.shades.values():
@@ -101,7 +104,7 @@ class _CurveEditor(QWidget):
             for line in self.rendered.values():
                 line.setData([], [])
             return
-        t = self.trim_s + np.arange(len(pulses)) / FS
+        t = self.trim_s + np.arange(len(pulses)) / FS / self.stretch
         for (kind, side), line in self.rendered.items():
             col = (0 if kind == "amp" else 2) + SIDES.index(side)
             line.setData(t, pulses[:, col])

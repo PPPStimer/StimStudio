@@ -127,7 +127,10 @@ def render_source(source, n: int, trim_n: int = 0,
     elif isinstance(source, GeneratorSource):
         from ..generators import get_generator  # lazy: populates the registry
         gen = get_generator(source.type_id)
-        out = gen.render(trim_n + n, source.params, int(source.seed)).clamp().to_array()[trim_n:]
+        if getattr(gen, "missing", False) and source.fallback is not None:
+            out = _slice_pulse_data(source.fallback, False, trim_n, n)
+        else:
+            out = gen.render(trim_n + n, source.params, int(source.seed)).clamp().to_array()[trim_n:]
     else:
         out = _slice_pulse_data(source.data, source.loop, trim_n, n)
     out = np.ascontiguousarray(out, dtype=np.float32)
@@ -155,14 +158,33 @@ def _slice_pulse_data(data: np.ndarray, loop: bool, trim_n: int, n: int) -> np.n
 
 
 # ── clip / track / project ──────────────────────────────────────────────────
-def tri_effects(tri: np.ndarray, effects, t0: float, bpm: float, modulation=None) -> np.ndarray:
+def tri_effects(tri: np.ndarray, effects, t0: float, bpm: float, modulation=None,
+                auto_t0: float | None = None) -> np.ndarray:
     """Run an effect chain on triphase data: effects see volume as amplitude and
     the pulse frequency as frequency; the position is never touched."""
     pseudo = np.stack([tri[:, TRI_VOL], tri[:, TRI_VOL], tri[:, TRI_FREQ], tri[:, TRI_FREQ]], 1)
-    done = apply_effects(pseudo, effects, t0=t0, bpm=bpm, modulation=modulation)
+    done = apply_effects(pseudo, effects, t0=t0, bpm=bpm, modulation=modulation,
+                         auto_t0=auto_t0)
     out = np.array(tri, dtype=np.float32)
     out[:, TRI_VOL], out[:, TRI_FREQ] = done[:, 0], done[:, 2]
     return out
+
+
+def stretch_rows(data: np.ndarray, n: int) -> np.ndarray:
+    """*data* (m, k) resampled in time to *n* rows (linear): a clip's source
+    render played slower or faster. Values, frequencies included, are kept."""
+    m = len(data)
+    if m == n:
+        return np.array(data, dtype=np.float32)
+    if m == 0 or n <= 0:
+        return np.zeros((max(0, n), data.shape[1] if data.ndim == 2 else 4), np.float32)
+    if m == 1:
+        return np.repeat(np.asarray(data, np.float32), n, axis=0)
+    x = np.linspace(0.0, m - 1.0, n)
+    i = np.minimum(x.astype(np.int64), m - 2)
+    f = (x - i)[:, None].astype(np.float32)
+    data = np.asarray(data, np.float32)
+    return (data[i] * (1.0 - f) + data[i + 1] * f).astype(np.float32)
 
 
 def render_clip(clip: Clip, cache: RenderCache | None = None, bpm: float = 120.0,
@@ -178,18 +200,26 @@ def render_clip(clip: Clip, cache: RenderCache | None = None, bpm: float = 120.0
     fade_out_s = clip.fade_out_s if fade_out_on else 0.0
     n = n_pulses(clip.length_s)
     trim_n = n_pulses(clip.trim_s)
-    out = np.array(render_source(clip.source, n, trim_n, cache, bpm, domain), dtype=np.float32)
+    stretched = clip.stretch != 1.0
+    n_src = max(1, n_pulses(clip.source_len_s)) if stretched else n
+    out = np.array(render_source(clip.source, n_src, trim_n, cache, bpm, domain),
+                   dtype=np.float32)
     if domain == "triphase":
         if clip.effects:
-            out = tri_effects(out, clip.effects, clip.start_s, bpm)
+            out = tri_effects(out, clip.effects, clip.start_s, bpm, auto_t0=clip.trim_s)
+        if stretched:
+            out = stretch_rows(out, n)
         out[:, TRI_VOL] *= float(clip.gain)
         fade_in(out, fade_in_s, channels=("A",))
         fade_out(out, fade_out_s, channels=("A",))
         np.clip(out, 0.0, 1.0, out=out)
         return out
     if clip.effects:
-        out = apply_effects(out, clip.effects, t0=clip.start_s, bpm=bpm)
+        out = apply_effects(out, clip.effects, t0=clip.start_s, bpm=bpm,
+                            auto_t0=clip.trim_s)
         out = np.array(out, dtype=np.float32)
+    if stretched:
+        out = stretch_rows(out, n)
     if clip.gain != 1.0:
         out[:, _AMP] *= float(clip.gain)
     fade_in(out, fade_in_s)
@@ -515,3 +545,37 @@ def manual_params_at(type_id: str, params: dict, seed: int, at_s: float) -> dict
     """The activity's manual-mode parameters at *at_s* (empty if not supported)."""
     from ..generators import get_generator
     return get_generator(type_id).manual_params_at(n_pulses(at_s), params, int(seed))
+
+
+def attach_plugin_fallbacks(project, cache: RenderCache | None = None) -> int:
+    """Store the render of every plugin-generator clip in its source (with the
+    plugin's file and version) so the saved project still plays where the
+    plugin isn't installed. Clips of missing generators keep what they have.
+    Returns the number of clips updated."""
+    from ..generators import get_generator
+    done = 0
+    for track in project.tracks:
+        domain = "triphase" if track.type == "triphase" else "pulse"
+        for clip in track.clips:
+            src = clip.source
+            if not isinstance(src, GeneratorSource):
+                continue
+            gen = get_generator(src.type_id)
+            if getattr(gen, "missing", False):
+                continue                    # keep what the file brought
+            if not gen.plugin_file:
+                src.fallback, src.plugin = None, None
+                continue
+            n_src = max(1, n_pulses(clip.source_len_s)) if clip.stretch != 1.0 \
+                else n_pulses(clip.length_s)
+            total = n_pulses(clip.trim_s) + n_src
+            try:
+                data = render_source(GeneratorSource(src.type_id, src.params, src.seed),
+                                     total, 0, cache, project.bpm, domain)
+            except Exception as exc:  # noqa: BLE001
+                log.warning("plugin clip %r: %s", src.type_id, exc)
+                continue
+            src.fallback = np.array(data, dtype=np.float32)
+            src.plugin = {"file": gen.plugin_file, "version": str(gen.version or "")}
+            done += 1
+    return done

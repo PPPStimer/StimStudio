@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGrid
                              QTableWidget, QVBoxLayout, QWidget)
 
 from ... import outputs
+from ...i18n import tr
 from ...outputs import POWER_MAX, STATUS_CONNECTED, STATUS_CONNECTING, STATUS_DISCONNECTED
 from ...outputs.buttplug import ASSIGN_LABELS, ASSIGNMENTS, DEFAULT_URL as BUTTPLUG_URL
 from ...outputs.howl_remote import DEFAULT_PORT as HOWL_PORT
@@ -205,8 +206,8 @@ class DevicePanel(QScrollArea):
 
         grid = QGridLayout()
         grid.setHorizontalSpacing(4)
-        grid.addWidget(QLabel("value"), 0, 2, Qt.AlignmentFlag.AlignHCenter)
-        grid.addWidget(QLabel("max"), 0, 3, Qt.AlignmentFlag.AlignHCenter)
+        grid.addWidget(QLabel(tr("value")), 0, 2, Qt.AlignmentFlag.AlignHCenter)
+        grid.addWidget(QLabel(tr("max")), 0, 3, Qt.AlignmentFlag.AlignHCenter)
         self.sliders: dict[str, QSlider] = {}
         self.spins: dict[str, QSpinBox] = {}
         self.limits: dict[str, QSpinBox] = {}
@@ -385,7 +386,7 @@ class DevicePanel(QScrollArea):
     def _set_status(self, status: str):
         color = {STATUS_CONNECTED: "#4ec9b0", STATUS_CONNECTING: theme.ACCENT}.get(
             status, theme.TEXT_DIM)
-        self.status_lbl.setText(f"● {status}")
+        self.status_lbl.setText(f"● {tr(status)}")
         self.status_lbl.setStyleSheet(f"color: {color};")
         self.connect_btn.setText("Disconnect" if status == STATUS_CONNECTED else "Connect")
         self._sync_enabled()

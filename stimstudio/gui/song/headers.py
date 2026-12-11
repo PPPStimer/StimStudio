@@ -331,6 +331,10 @@ class TrackHeader(QWidget):
         act("Rename", lambda: (self.name.setFocus(), self.name.selectAll()))
         act("Color…", self._pick_color)
         act("Duplicate track", lambda: ed.doc.duplicate_track(tid))
+        if self.track_type == "standard":
+            act("Convert to triphase track…", lambda: ed.convertTrackRequested.emit(tid))
+        elif self.track_type == "triphase":
+            act("Convert to standard track", lambda: ed.convertTrackRequested.emit(tid))
         menu.addSeparator()
         if self.track_type in ("standard", "triphase"):
             self._join_menus(menu)

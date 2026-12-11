@@ -110,15 +110,27 @@ class GeneratorSource:
     type_id: str
     params: dict = field(default_factory=dict)
     seed: int = 0
+    #: Plugin generators only: the source render from pulse 0 (``(n, 4)``),
+    #: saved with the project so it still plays where the plugin is missing.
+    fallback: np.ndarray | None = field(default=None, compare=False, repr=False)
+    #: Plugin generators only: ``{"file": ..., "version": ...}`` of the plugin.
+    plugin: dict | None = field(default=None, compare=False)
 
     kind = "generator"
 
     def clone(self) -> "GeneratorSource":
-        return GeneratorSource(self.type_id, copy.deepcopy(self.params), self.seed)
+        return GeneratorSource(self.type_id, copy.deepcopy(self.params), self.seed,
+                               self.fallback, dict(self.plugin) if self.plugin else None)
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind, "type": self.type_id,
-                "params": dict(self.params), "seed": int(self.seed)}
+        d = {"kind": self.kind, "type": self.type_id,
+             "params": dict(self.params), "seed": int(self.seed)}
+        if self.plugin:
+            d["plugin"] = dict(self.plugin)
+        if self.fallback is not None:
+            d["fallback"] = {"encoding": "base64-f32le", "n": int(len(self.fallback)),
+                             "data": base64.b64encode(array_to_bytes(self.fallback)).decode("ascii")}
+        return d
 
 
 @dataclass
@@ -304,7 +316,11 @@ def source_from_dict(d: dict) -> ClipSource:
     if kind == "video":
         return VideoFileSource(str(d.get("path", "")), float(d.get("duration_s", 0.0)))
     if kind == "generator":
-        return GeneratorSource(d["type"], dict(d.get("params", {})), int(d.get("seed", 0)))
+        fb = d.get("fallback")
+        fallback = array_from_bytes(base64.b64decode(fb["data"])) if fb else None
+        plugin = d.get("plugin")
+        return GeneratorSource(d["type"], dict(d.get("params", {})), int(d.get("seed", 0)),
+                               fallback, dict(plugin) if isinstance(plugin, dict) else None)
     if kind == "pulses":
         data = array_from_bytes(base64.b64decode(d["data"]))
         return PulseDataSource(data, bool(d.get("loop", False)), d.get("origin", ""))
@@ -327,17 +343,36 @@ class Clip:
     effects: list[dict] = field(default_factory=list)
     name: str = ""
     id: str = field(default_factory=new_id)
+    #: clips with the same non-empty group id are selected and moved together
+    group: str = ""
+    #: time stretch: timeline length / source length (2.0 = twice as long and
+    #: slower, frequencies unchanged). Trim, effects and their automation stay
+    #: in source time; see :func:`stretchable`.
+    stretch: float = 1.0
 
     @property
     def end_s(self) -> float:
         return self.start_s + self.length_s
+
+    @property
+    def source_len_s(self) -> float:
+        """The stretch of source time the clip plays (its length before the stretch)."""
+        return self.length_s / (self.stretch or 1.0)
+
+    def source_time(self, t_s: float) -> float:
+        """Source time under timeline time *t_s*."""
+        return self.trim_s + (t_s - self.start_s) / (self.stretch or 1.0)
+
+    def timeline_time(self, src_s: float) -> float:
+        """Timeline time of source time *src_s*."""
+        return self.start_s + (src_s - self.trim_s) * (self.stretch or 1.0)
 
     def clone(self, fresh_id: bool = False) -> "Clip":
         """Independent copy (pulse data shared). *fresh_id* gives it a new id."""
         return Clip(self.source.clone(), self.start_s, self.length_s, self.trim_s,
                     self.fade_in_s, self.fade_out_s, self.gain, self.muted,
                     copy.deepcopy(self.effects), self.name,
-                    new_id() if fresh_id else self.id)
+                    new_id() if fresh_id else self.id, self.group, self.stretch)
 
     def to_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "start_s": self.start_s,
@@ -345,7 +380,9 @@ class Clip:
                 "fade_in_s": self.fade_in_s, "fade_out_s": self.fade_out_s,
                 "gain": self.gain, "muted": self.muted,
                 "effects": [dict(e) for e in self.effects],
-                "source": self.source.to_dict()}
+                "source": self.source.to_dict(),
+                **({"group": self.group} if self.group else {}),
+                **({"stretch": self.stretch} if self.stretch != 1.0 else {})}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Clip":
@@ -356,7 +393,32 @@ class Clip:
                    fade_out_s=float(d.get("fade_out_s", 0.0)),
                    gain=float(d.get("gain", 1.0)), muted=bool(d.get("muted", False)),
                    effects=[dict(e) for e in d.get("effects", [])],
-                   name=d.get("name", ""), id=d.get("id") or new_id())
+                   name=d.get("name", ""), id=d.get("id") or new_id(),
+                   group=str(d.get("group") or ""),
+                   stretch=clamp_stretch(float(d.get("stretch", 1.0) or 1.0)))
+
+
+#: the time-stretch range of a clip (``Clip.stretch``)
+STRETCH_MIN, STRETCH_MAX = 0.1, 10.0
+
+
+def clamp_stretch(value: float) -> float:
+    return min(STRETCH_MAX, max(STRETCH_MIN, float(value)))
+
+
+def stretchable(clip: "Clip") -> bool:
+    """Generator and pulse-data clips can be time-stretched; patterns and beat
+    marks keep their marks on the project's grid, audio and video run in real time."""
+    return isinstance(clip.source, (GeneratorSource, PulseDataSource))
+
+
+def regroup(clips) -> None:
+    """Copies of grouped clips form groups of their own: each group id found
+    among *clips* is replaced by a fresh one (shared by the copies)."""
+    fresh: dict[str, str] = {}
+    for clip in clips:
+        if clip.group:
+            clip.group = fresh.setdefault(clip.group, new_id())
 
 
 def _default_lanes() -> dict[str, Lane]:

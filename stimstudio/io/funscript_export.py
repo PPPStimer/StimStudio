@@ -12,6 +12,22 @@ Two layouts:
   opened by any player);
 * ``single`` — one ``name.funscript`` whose ``axes`` array holds all four.
 
+When the mix has triphase (three-electrode) tracks, their position, volume and
+frequency are also written in the axis names restim reads (separate layout:
+``name.alpha.funscript``, ``name.beta.funscript``, ``name.volume.funscript``
+and ``name.pulse_frequency.funscript`` or ``name.frequency.funscript``):
+
+* **alpha** points to the neutral electrode N, **beta** is perpendicular with
+  the positive side towards L (restim's phase diagram). In StimStudio's model N
+  sits at the bottom and L on the left, so ``alpha = −y`` and ``beta = −x``;
+  points outside the unit circle are pulled onto it. 0..100 ↔ −1..1.
+* **volume** is the triphase volume 0..1.
+* the triphase **frequency lane** (0..1 of the frequency range) goes to
+  ``pulse_frequency`` (restim's pulse rate) or ``frequency`` (its carrier);
+  restim maps 0..100 onto the range set in its own settings.
+
+The calibration of the project is not applied: restim has its own.
+
 :func:`stimstudio.io.funscript.auto_mapping` recognises these axis ids, so an
 exported set imports straight back onto the right lanes.
 """
@@ -30,6 +46,14 @@ AXIS_IDS = ("amp_a", "amp_b", "freq_a", "freq_b")
 AXIS_TITLES = {"amp_a": "Amplitude, channel A", "amp_b": "Amplitude, channel B",
                "freq_a": "Pulse frequency, channel A (0..100 = the frequency range)",
                "freq_b": "Pulse frequency, channel B (0..100 = the frequency range)"}
+#: restim three-phase axes (position and volume; the frequency axis is chosen)
+TRI_AXES = ("alpha", "beta", "volume")
+TRI_FREQ_AXES = ("pulse_frequency", "frequency")
+TRI_TITLES = {"alpha": "Triphase position alpha (restim: 100 = towards N, 0 = away)",
+              "beta": "Triphase position beta (restim: 100 = towards L, 0 = towards R side)",
+              "volume": "Triphase volume",
+              "pulse_frequency": "Triphase pulse frequency (0..100 = the frequency range)",
+              "frequency": "Triphase carrier frequency (0..100 = the frequency range)"}
 LAYOUT_SEPARATE = "separate"
 LAYOUT_SINGLE = "single"
 DEFAULT_TOLERANCE = 1.0
@@ -98,23 +122,49 @@ def base_path(path) -> Path:
     name = p.name
     if name.lower().endswith(".funscript"):
         name = name[: -len(".funscript")]
-    for axis in AXIS_IDS:
+    for axis in (*AXIS_IDS, *TRI_AXES, *TRI_FREQ_AXES):
         if name.lower().endswith("." + axis):
             name = name[: -len(axis) - 1]
+            break
     return p.with_name(name)
 
 
-def output_paths(path, layout: str = LAYOUT_SEPARATE) -> list[Path]:
+def tri_axis_ids(freq_axis: str | None = "pulse_frequency") -> tuple[str, ...]:
+    """The restim axes written for triphase data (*freq_axis* None: no frequency)."""
+    if freq_axis is not None and freq_axis not in TRI_FREQ_AXES:
+        raise ValueError(f"unknown triphase frequency axis: {freq_axis!r}")
+    return TRI_AXES + ((freq_axis,) if freq_axis else ())
+
+
+def output_paths(path, layout: str = LAYOUT_SEPARATE, tri_axes=()) -> list[Path]:
     base = base_path(path)
     if layout == LAYOUT_SINGLE:
         return [base.with_name(base.name + ".funscript")]
-    return [base.with_name(f"{base.name}.{axis}.funscript") for axis in AXIS_IDS]
+    return [base.with_name(f"{base.name}.{axis}.funscript") for axis in (*AXIS_IDS, *tri_axes)]
+
+
+def triphase_lanes(tri: np.ndarray, freq_axis: str | None = "pulse_frequency"
+                   ) -> dict[str, np.ndarray]:
+    """Triphase data (N, 4: volume, x, y, freq as 0..1) → restim axes as 0..1."""
+    tri = np.asarray(tri, dtype=np.float64)
+    x = 2.0 * tri[:, 1] - 1.0
+    y = 2.0 * tri[:, 2] - 1.0
+    r = np.hypot(x, y)
+    scale = np.where(r > 1.0, 1.0 / np.maximum(r, 1e-12), 1.0)
+    alpha, beta = -y * scale, -x * scale
+    out = {"alpha": (alpha + 1.0) / 2.0, "beta": (beta + 1.0) / 2.0,
+           "volume": np.clip(tri[:, 0], 0.0, 1.0)}
+    if freq_axis:
+        out[freq_axis] = np.clip(tri[:, 3], 0.0, 1.0)
+    return {k: out[k] for k in tri_axis_ids(freq_axis)}
 
 
 def write_funscripts(path, pulses: np.ndarray, layout: str = LAYOUT_SEPARATE,
                      tolerance: float = DEFAULT_TOLERANCE, metadata: dict | None = None,
-                     fs: int = FS) -> list[Path]:
-    """Write the four lanes of *pulses* (N, 4); returns the files written."""
+                     fs: int = FS, triphase: np.ndarray | None = None,
+                     tri_freq_axis: str | None = "pulse_frequency") -> list[Path]:
+    """Write the four lanes of *pulses* (N, 4), plus the restim axes of
+    *triphase* (N, 4) when given; returns the files written."""
     pulses = np.asarray(pulses)
     if pulses.ndim != 2 or pulses.shape[1] < 4 or not len(pulses):
         raise ValueError("nothing to export")
@@ -123,20 +173,28 @@ def write_funscripts(path, pulses: np.ndarray, layout: str = LAYOUT_SEPARATE,
     base.parent.mkdir(parents=True, exist_ok=True)
     actions = {axis: lane_to_actions(pulses[:, col], tolerance, fs)
                for col, axis in enumerate(AXIS_IDS)}
-    paths = output_paths(path, layout)
+    tri_axes: tuple[str, ...] = ()
+    if triphase is not None and len(triphase):
+        tri = np.asarray(triphase)[:len(pulses)]
+        for axis, lane in triphase_lanes(tri, tri_freq_axis).items():
+            actions[axis] = lane_to_actions(lane, tolerance, fs)
+        tri_axes = tri_axis_ids(tri_freq_axis)
+    axes = (*AXIS_IDS, *tri_axes)
+    paths = output_paths(path, layout, tri_axes)
     if layout == LAYOUT_SINGLE:
+        description = "E-stim lanes: amplitude and pulse frequency, channels A and B"
+        if tri_axes:
+            description += "; triphase: " + ", ".join(tri_axes) + " (restim axes)"
         doc = {"version": "1.0", "inverted": False, "range": 100,
-               "metadata": _metadata(base.name, duration_ms,
-                                     "E-stim lanes: amplitude and pulse frequency, "
-                                     "channels A and B", metadata),
+               "metadata": _metadata(base.name, duration_ms, description, metadata),
                "actions": [],
-               "axes": [{"id": axis, "actions": actions[axis]} for axis in AXIS_IDS]}
+               "axes": [{"id": axis, "actions": actions[axis]} for axis in axes]}
         _dump(paths[0], doc)
         return paths
-    for axis, p in zip(AXIS_IDS, paths):
+    for axis, p in zip(axes, paths):
         doc = {"version": "1.0", "inverted": False, "range": 100,
                "metadata": _metadata(f"{base.name} — {axis}", duration_ms,
-                                     AXIS_TITLES[axis], metadata),
+                                     AXIS_TITLES.get(axis) or TRI_TITLES[axis], metadata),
                "actions": actions[axis]}
         _dump(p, doc)
     return paths

@@ -3,12 +3,16 @@
 Importing this package registers all built-in generators.
 """
 
+from ..core.pulse import FS, PulseTrack
 from .base import (
     Generator,
+    MissingGenerator,
     ParamSpec,
     get_generator,
+    is_registered,
     list_generators,
     register,
+    unregister,
 )
 
 # Import side effects register each generator.
@@ -26,11 +30,17 @@ from . import stim  # noqa: F401
 from . import perceptual  # noqa: F401
 from . import complexity  # noqa: F401
 from . import longform  # noqa: F401
+from . import scenes  # noqa: F401
 
 __all__ = [
+    "FS",
     "Generator",
+    "MissingGenerator",
     "ParamSpec",
+    "PulseTrack",
     "get_generator",
+    "is_registered",
     "list_generators",
     "register",
+    "unregister",
 ]

@@ -70,6 +70,7 @@ class ClipItem(QGraphicsItem):
         self.name = ""
         self.color = QColor(theme.LANE_COLORS[0])
         self.muted = False
+        self.group = ""
         self.dragging = False
         self._pps = 1.0
         #: (m, 4) slice of the track render; row 0 is at the clip start, so the
@@ -111,6 +112,9 @@ class ClipItem(QGraphicsItem):
             self.name = f"{self.name} — file not found"
         self.color = QColor(track.color)
         self.muted = clip.muted
+        self.group = clip.group
+        self.setToolTip("Grouped: selects and moves with its group (Alt+click: this clip only)"
+                        if clip.group else "")
         if self.dragging:
             return
         self.set_geometry(clip.start_s, clip.length_s, row_y, pps)
@@ -227,6 +231,15 @@ class ClipItem(QGraphicsItem):
                     painter.drawRect(QRectF(x - FADE_GRIP + 1, TITLE_H - FADE_GRIP + 1,
                                             2 * FADE_GRIP - 2, 2 * FADE_GRIP - 2))
 
+        # group: a bar under the title in a colour of its own, and a link mark
+        if getattr(self, "group", ""):
+            hue = int(self.group[:6], 16) % 360 if all(
+                c in "0123456789abcdef" for c in self.group[:6]) else hash(self.group) % 360
+            gcol = QColor.fromHsv(hue, 170, 255)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(gcol))
+            painter.drawRect(QRectF(0, TITLE_H - 3, w, 3))
+
         # title text
         painter.setPen(QColor("#ffffff"))
         font = QFont(painter.font())
@@ -234,7 +247,7 @@ class ClipItem(QGraphicsItem):
         painter.setFont(font)
         painter.drawText(QRectF(4, 0, max(0.0, w - 8), TITLE_H),
                          Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                         self.name)
+                         ("⛓ " if getattr(self, "group", "") else "") + self.name)
         painter.setClipping(False)
 
         # outline
@@ -417,12 +430,21 @@ class ClipItem(QGraphicsItem):
             return
         additive = bool(event.modifiers() & (Qt.KeyboardModifier.ControlModifier
                                              | Qt.KeyboardModifier.ShiftModifier))
-        if additive and event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
-            self.setSelected(not self.isSelected())
-        elif not self.isSelected():
-            if not additive:
+        single = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier) and self.group
+        self.editor.single_select = bool(single)
+        try:
+            if single and not additive:
                 self.scene().clearSelection()
-            self.setSelected(True)
+                self.setSelected(True)
+            elif additive and event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.setSelected(not self.isSelected())
+            elif not self.isSelected():
+                if not additive:
+                    self.scene().clearSelection()
+                self.setSelected(True)
+            self.editor.expand_groups()
+        finally:
+            self.editor.single_select = False
         self.editor.begin_drag(self, self.zone_at(event.pos()), event.scenePos())
         event.accept()
 

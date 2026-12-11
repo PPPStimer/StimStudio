@@ -12,6 +12,7 @@ from PyQt6.QtGui import QBrush, QColor
 from PyQt6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                              QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
+from ..i18n import tr
 from ..core import safety as sc
 from ..core.model import Envelope, Lane
 from . import commands as cmd
@@ -169,8 +170,8 @@ class SafetyPanel(QWidget):
         names = {t.id: t.name for t in self.monitor.doc.project.tracks}
         self.tree.clear()
         for idx, issue in enumerate(self._issues):
-            it = QTreeWidgetItem(["", theme.format_time(issue.t0, 1), issue.label,
-                                  names.get(issue.track_id, "master" if issue.kind != "dose"
+            it = QTreeWidgetItem(["", theme.format_time(issue.t0, 1), tr(issue.label),
+                                  names.get(issue.track_id, tr("master") if issue.kind != "dose"
                                             else "")])
             it.setText(0, SEVERITY_ICONS[issue.severity])
             it.setForeground(0, QBrush(QColor(SEVERITY_COLORS[issue.severity])))

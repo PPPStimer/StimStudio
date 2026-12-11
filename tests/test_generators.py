@@ -66,6 +66,71 @@ def test_luxury_hj_bonus_freezes_as_manual():
     assert all(s["manual"] is True for s in snaps)
 
 
+STAGED = [g.type_id for g in GENERATORS if g.supports_stage_edit()]
+
+
+def test_new_staged_generators_are_registered():
+    assert {"edging", "stroke", "bounce", "surf"} <= set(STAGED)
+    assert len(STAGED) >= 17
+
+
+@pytest.mark.parametrize("type_id", STAGED)
+def test_edited_stage_lengths_are_exact(type_id):
+    """Held stages keep going past their natural end; short ones end early."""
+    gen = get_generator(type_id)
+    kinds = [k for _t, k in gen.stage_plan(60 * 40, {}, 4)]
+    params = {"stage_lengths": [5.0, 12.0, 3.0, 8.0], "stage_kinds": kinds}
+    bounds = gen.segment_boundaries(60 * 40, params, 4)
+    assert bounds[:4] == pytest.approx([5.0, 17.0, 20.0, 28.0])
+    out = gen.render(30 * 40, params, 4).to_array()
+    assert np.isfinite(out).all() and out[:, :2].max() > 0.05
+    assert gen.render(30 * 40, params, 4).to_array().tobytes() == out.tobytes()
+
+
+def test_free_stages_unchanged_by_stage_support():
+    """Without edited lengths a render is the same as before stage editing."""
+    gen = get_generator("licks")
+    np.testing.assert_array_equal(gen.render(400, {}, 3).to_array(),
+                                  gen.render(400, {"stage_lengths": []}, 3).to_array())
+
+
+def test_moving_a_border_keeps_the_later_stages():
+    from stimstudio.core.stages import (border_limits, enable_stage_edit, free_params,
+                                        move_border, stage_plan)
+    params = enable_stage_edit("penetration", {}, 4, 40.0)
+    lengths = params["stage_lengths"]
+    assert len(lengths) >= 3 and free_params(params) == {}
+    plan = stage_plan("penetration", params, 4, 120.0)
+    start2, start3 = plan[2][0], plan[3][0]
+    moved = move_border(params, plan, 2, start2 + 1.0)
+    new = stage_plan("penetration", moved, 4, 120.0)
+    assert new[2][0] == pytest.approx(start2 + 1.0) and new[3][0] == pytest.approx(start3)
+    rippled = move_border(params, plan, 2, start2 + 1.0, ripple=True)
+    new = stage_plan("penetration", rippled, 4, 120.0)
+    assert new[3][0] == pytest.approx(start3 + 1.0)
+    lo, hi = border_limits(params, plan, 2, ripple=False)
+    clamped = move_border(params, plan, 2, 1e6)
+    assert stage_plan("penetration", clamped, 4, 120.0)[2][0] == pytest.approx(hi, abs=0.03)
+    assert lo == pytest.approx(plan[1][0] + 0.5)
+
+
+def test_luxury_hj_bonus_stage_survives_editing():
+    from stimstudio.core.stages import enable_stage_edit, stage_plan
+    natural = stage_plan("luxury_hj", {}, 0, 120.0)
+    assert any(k in ("bonus_A", "bonus_B") for _t, k in natural)
+    params = enable_stage_edit("luxury_hj", {}, 0, 110.0)
+    edited = stage_plan("luxury_hj", params, 0, 110.0)
+    assert [k for _t, k in edited] == [k for _t, k in natural if _t < 110.0][:len(edited)]
+
+
+def test_triphase_squeeze_breathes_out_and_back():
+    from stimstudio.core.triphase import unit_to_xy
+    out = get_generator("tri_squeeze").render(8 * 40, {"rate": 0.25, "r_min": 0.0}, 0).to_array()
+    x, y = unit_to_xy(out[:, 1]), unit_to_xy(out[:, 2])
+    r = np.hypot(x, y)
+    assert r[0] < 0.05 and r.max() > 0.9 and r[-1] < 0.1
+
+
 def test_manual_params_snapshot():
     snap = get_generator("licks").manual_params_at(12 * 40, {}, 2)
     assert snap.get("manual") is True and "speed" in snap
@@ -74,10 +139,10 @@ def test_manual_params_snapshot():
 #: Generators that are new in StimStudio (no WaveHowl counterpart).
 NEW_GENERATORS = {"noise", "euclid", "ramp", "tri_point", "tri_circle", "tri_pendulum",
                   "tri_spiral", "tri_wander", "tri_electrodes", "tri_lissajous", "tri_rabbit",
-                  "tri_attractor"}
+                  "tri_attractor", "tri_squeeze"}
 NEW_GENERATORS |= {g.type_id for g in GENERATORS
                    if g.__module__.rsplit(".", 1)[-1] in {"stim", "perceptual", "complexity",
-                                                          "longform"}}
+                                                          "longform", "scenes"}}
 
 
 @pytest.mark.parametrize("type_id", [g.type_id for g in GENERATORS

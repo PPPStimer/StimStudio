@@ -22,9 +22,10 @@ from PyQt6.QtCore import QCoreApplication, QEventLoop, QObject, QRunnable, QThre
 from PyQt6.QtGui import QUndoStack
 
 from ..core.model import (BeatMarksSource, Clip, GeneratorSource, Marker, PatternSource, PoolEntry,
-                          Project, Track, VideoFileSource)
+                          Project, Track, VideoFileSource, new_id, regroup)
 from ..core.pulse import FS
 from ..core.render import ProjectRender, RenderCache, render_project
+from ..effects import shift_automation
 from ..io.project_file import load_project, save_project
 from . import commands as cmd
 from .theme import TRACK_COLORS
@@ -228,9 +229,26 @@ class ProjectDocument(QObject):
         src = self.project.track_by_id(track_id)
         copy_ = src.clone(new_ids=True)
         copy_.name = f"{src.name} copy"
+        regroup(copy_.clips)
         self.push(cmd.InsertTrack(self, copy_, self.project.tracks.index(src) + 1,
                                   "Duplicate track"))
         return copy_
+
+    def convert_track(self, track_id: str, to_type: str, mode: str = "levels",
+                      width: float = 1.0):
+        """Standard ↔ triphase: a converted copy right below, the original muted
+        (one undo step). Returns ``(new track, volume scale)``."""
+        from ..core.track_convert import convert_track
+        from ..core.triphase import Calibration
+        src = self.project.track_by_id(track_id)
+        cal = Calibration.from_dict(self.project.triphase_cal)
+        new, scale = convert_track(src, to_type, self.cache, self.project.bpm, mode, width, cal)
+        self.undo.beginMacro("Convert track")
+        self.push(cmd.InsertTrack(self, new, self.project.tracks.index(src) + 1,
+                                  "Convert track"))
+        self.push(cmd.SetTrackAttrs(self, src.id, {"muted": True}, "Convert track"))
+        self.undo.endMacro()
+        return new, scale
 
     def set_track_attrs(self, track_id: str, merge_key=None, text="Edit track",
                         **changes) -> None:
@@ -356,6 +374,7 @@ class ProjectDocument(QObject):
             dup = clip.clone(fresh_id=True)
             dup.start_s = clip.start_s + (hi - lo)
             items.append((track.id, dup))
+        regroup(c for _, c in items)
         self.push(cmd.InsertClips(self, items, "Duplicate clips"))
         return [c for _, c in items]
 
@@ -372,9 +391,49 @@ class ProjectDocument(QObject):
             dup = clip.clone(fresh_id=True)
             dup.start_s = at_s + (clip.start_s - lo)
             items.append((tid, dup))
+        regroup(c for _, c in items)
         if items:
             self.push(cmd.InsertClips(self, items, "Paste clips"))
         return [c for _, c in items]
+
+    # ── clip groups ─────────────────────────────────────────────────────────
+    def group_members(self, clip_ids) -> list[str]:
+        """*clip_ids* plus every clip that shares a group with one of them."""
+        groups = set()
+        for cid in clip_ids:
+            found = self.project.find_clip(cid)
+            if found and found[1].group:
+                groups.add(found[1].group)
+        out = list(dict.fromkeys(clip_ids))
+        if groups:
+            for track in self.project.tracks:
+                out.extend(c.id for c in track.clips if c.group in groups and c.id not in out)
+        return out
+
+    def group_clips(self, clip_ids) -> str | None:
+        """One new group of the given clips (and the groups they were in)."""
+        ids = [cid for cid in self.group_members(clip_ids)
+               if (f := self.project.find_clip(cid)) and f[0].type != "video"]
+        if len(ids) < 2:
+            return None
+        group = new_id()
+        self.undo.beginMacro("Group clips")
+        for cid in ids:
+            self.push(cmd.SetClipAttrs(self, cid, {"group": group}, "Group clips"))
+        self.undo.endMacro()
+        return group
+
+    def ungroup_clips(self, clip_ids) -> int:
+        """Dissolve the groups of the given clips; returns how many clips left one."""
+        ids = [cid for cid in self.group_members(clip_ids)
+               if (f := self.project.find_clip(cid)) and f[1].group]
+        if not ids:
+            return 0
+        self.undo.beginMacro("Ungroup clips")
+        for cid in ids:
+            self.push(cmd.SetClipAttrs(self, cid, {"group": ""}, "Ungroup clips"))
+        self.undo.endMacro()
+        return len(ids)
 
     def glue_clips(self, clip_ids) -> list[Clip]:
         """Render the given clips of each track into one pulse clip that sounds
@@ -500,7 +559,8 @@ class ProjectDocument(QObject):
         data = render_source(clip.source, n_pulses(clip.length_s), n_pulses(clip.trim_s),
                              self.cache, self.project.bpm, self.track_domain(track))
         src = PulseDataSource(np.array(data, np.float32), origin=f"pattern: {clip.name}")
-        self.set_clip_attrs(clip_id, text="Bake pattern", source=src, trim_s=0.0)
+        self.set_clip_attrs(clip_id, text="Bake pattern", source=src, trim_s=0.0,
+                            effects=shift_automation(clip.effects, clip.trim_s))
 
     def add_marks_from_peaks(self, clip_id: str, marks, replace: bool = False) -> Clip | None:
         """Beat marks found in a clip: replace its content, or put a marks clip
@@ -511,7 +571,8 @@ class ProjectDocument(QObject):
         track, clip = found
         if replace:
             self.set_clip_attrs(clip_id, text="Clip to beat marks",
-                                source=BeatMarksSource(list(marks)), trim_s=0.0)
+                                source=BeatMarksSource(list(marks)), trim_s=0.0,
+                                effects=shift_automation(clip.effects, clip.trim_s))
             return clip
         new = Clip(BeatMarksSource(list(marks)), start_s=clip.start_s, length_s=clip.length_s,
                    name=f"{clip.name or 'Clip'} beats")
@@ -542,6 +603,34 @@ class ProjectDocument(QObject):
         self.undo.endMacro()
         return tracks
 
+    def import_tracks(self, tracks, markers=(), text: str = "Import StimVid analysis"
+                      ) -> list[Track]:
+        """New standard tracks with their clips and lanes, plus ``(t_s, name)``
+        markers, as one undo step. *tracks* are ``io.stimvid_import.ImportTrack``
+        (anything with ``name``, ``clips`` and ``lanes`` — None keeps the
+        default lanes). Returns the new tracks."""
+        markers = list(markers)
+        if not tracks and not markers:
+            return []
+        self.undo.beginMacro(text)
+        added = []
+        for item in tracks:
+            n = len(self.project.tracks)
+            track = Track(name=item.name, type="standard",
+                          color=TRACK_COLORS[n % len(TRACK_COLORS)])
+            for key, lane in (getattr(item, "lanes", None) or {}).items():
+                if key in track.lanes:
+                    track.lanes[key] = lane.clone()
+            self.push(cmd.InsertTrack(self, track, None, text))
+            if item.clips:
+                self.push(cmd.InsertClips(self, [(track.id, c) for c in item.clips], text))
+            added.append(track)
+        new = [Marker(max(0.0, round(float(t) * FS) / FS), name) for t, name in markers]
+        if new:
+            self.set_markers([*self.project.markers, *new], text)
+        self.undo.endMacro()
+        return added
+
     def split_clips(self, clip_ids, at_s: float) -> list[Clip]:
         """Split every given clip that spans *at_s*; returns the new right halves."""
         targets = []
@@ -558,7 +647,7 @@ class ProjectDocument(QObject):
             right = clip.clone(fresh_id=True)
             right.start_s = at_s
             right.length_s = clip.length_s - left_len
-            right.trim_s = clip.trim_s + left_len
+            right.trim_s = clip.trim_s + left_len / (clip.stretch or 1.0)
             right.fade_in_s = 0.0
             self.push(cmd.SetClipAttrs(self, clip.id, {"length_s": left_len, "fade_out_s": 0.0},
                                        "Split clip"))

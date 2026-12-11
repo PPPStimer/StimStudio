@@ -620,6 +620,25 @@ class Auditor:
         from stimstudio.gui.help import ShortcutsDialog
         show("shortcuts", lambda: ShortcutsDialog(window))
 
+        def tour():
+            from stimstudio.gui.tour import Tour
+            t = Tour(window)
+            t.go(0)                              # the welcome page with the language box
+            t.restart_btn.setVisible(True)
+            t.fit_height()
+            return t
+        show("tour", tour)
+
+        from stimstudio.gui.plugins_dialog import PluginsDialog
+        show("plugins", lambda: PluginsDialog(window))
+        from stimstudio.gui.community_dialog import CommunityDialog, PublishForm
+        from stimstudio.io.community import EXACT, Entry
+        show("community", lambda: CommunityDialog(window, "C:/Videos/A rather long video name.mp4", 600.0, [
+            Entry("a", "A long community project title for this video", "SomeAuthorName",
+                  rating=4.7, votes=123, app_version="1.1.1", tags=["slow", "edging", "beat"],
+                  project_url="projects/a.stimzip", match=EXACT)]))
+        show("publish form", lambda: PublishForm(window, "My project"))
+
         from stimstudio.gui.widgets.triphase_cal import TriphaseCalibrationDialog
         show("triphase calibration", lambda: TriphaseCalibrationDialog(window.doc, window))
 
@@ -718,6 +737,9 @@ def child(profile: str) -> int:
         app = QApplication([sys.argv[0]])
         app.setApplicationName("StimStudio")
         app.setOrganizationName("StimStudio")
+        if os.environ.get("STIMSTUDIO_LANG"):           # e.g. STIMSTUDIO_LANG=de: longer texts
+            from stimstudio.i18n import install
+            install(app)
         from stimstudio.gui.theme import load_stylesheet
         app.setStyleSheet(load_stylesheet())
         auditor = Auditor(profile)
